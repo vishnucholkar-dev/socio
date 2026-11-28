@@ -717,12 +717,34 @@ export function deleteExpense(month: string, id: string): ApartmentData {
   const index = locateExpense(m, id);
   if (index < 0) throw new Error('Expense was not found; reload the statement and try again.');
   const before = { ...m.expenses[index] };
+  const linkedLoanIndex = (data.staff_loans || []).findIndex(loan => loan.expense_id === before.id);
+  const linkedLoan = linkedLoanIndex >= 0 ? data.staff_loans![linkedLoanIndex] : undefined;
+  if (linkedLoan) {
+    if (linkedLoan.disbursed_month_sheet !== month) {
+      throw new Error('This expense is linked to a loan from a different month. Reconcile the loan link before deleting it.');
+    }
+    if ((linkedLoan.repayments || []).length > 0) {
+      throw new Error('This loan has repayment history. Revert each linked repayment first, then delete the disbursement expense.');
+    }
+  }
 
   // Restore balance only if it was Paid
   if (before.status !== 'Billed') {
     changeBalance(m, before.type || 'Cash', 0, -before.amount);
   }
   m.expenses.splice(index, 1);
+
+  if (linkedLoan && linkedLoanIndex >= 0) {
+    data.staff_loans!.splice(linkedLoanIndex, 1);
+    audit(data, {
+      month,
+      action: 'loan.deleted',
+      record_id: linkedLoan.id,
+      reason: 'Loan disbursement expense deleted',
+      before: { ...linkedLoan },
+      after: null
+    });
+  }
 
   // Auto-sync tanker / electricity expenses to water billing
   syncExpensesToWater(data, month);
@@ -732,12 +754,80 @@ export function deleteExpense(month: string, id: string): ApartmentData {
   return data;
 }
 
+function normalizeBorrowerName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+}
+
+function loanRemaining(loan: StaffLoan): number {
+  const repaid = (loan.repayments || []).reduce((sum, repayment) => sum + repayment.amount, 0);
+  return money(Math.max(0, loan.principal_amount - repaid));
+}
+
+function allocateLoanRepayment(data: ApartmentData, borrowerName: string, amount: number): Array<{ loan: StaffLoan; amount: number }> {
+  const borrowerKey = normalizeBorrowerName(borrowerName);
+  if (!borrowerKey) throw new Error('Select a borrower for the staff loan repayment.');
+  const loans = (data.staff_loans || [])
+    .filter(loan => normalizeBorrowerName(loan.borrower_name) === borrowerKey && loanRemaining(loan) > 0)
+    .sort((a, b) => a.disbursed_date.localeCompare(b.disbursed_date) || a.id.localeCompare(b.id));
+  if (!loans.length) throw new Error('This borrower has no outstanding loans.');
+  const totalOutstanding = money(loans.reduce((sum, loan) => sum + loanRemaining(loan), 0));
+  const received = money(amount);
+  if (!Number.isFinite(received) || received <= 0) throw new Error('A positive repayment amount is required.');
+  if (received > totalOutstanding + 0.001) {
+    throw new Error(`Repayment exceeds ${borrowerName.trim()}'s total outstanding loan balance (${totalOutstanding.toFixed(2)}).`);
+  }
+
+  let unallocated = received;
+  const allocations: Array<{ loan: StaffLoan; amount: number }> = [];
+  for (const loan of loans) {
+    if (unallocated <= 0.001) break;
+    const allocated = money(Math.min(loanRemaining(loan), unallocated));
+    if (allocated > 0) allocations.push({ loan, amount: allocated });
+    unallocated = money(unallocated - allocated);
+  }
+  return allocations;
+}
+
+function attachRepaymentAllocations(
+  data: ApartmentData,
+  allocations: Array<{ loan: StaffLoan; amount: number }>,
+  inflow: InflowItem,
+  month: string
+): LoanRepayment[] {
+  const linked: LoanRepayment[] = [];
+  for (const allocation of allocations) {
+    const repayment: LoanRepayment = {
+      id: makeId('repay'),
+      amount: allocation.amount,
+      date: inflow.date || now().split('T')[0],
+      channel: inflow.type || 'Cash',
+      monthSheet: month,
+      notes: inflow.description,
+      inflow_id: inflow.id
+    };
+    allocation.loan.repayments = allocation.loan.repayments || [];
+    allocation.loan.repayments.push(repayment);
+    allocation.loan.status = loanRemaining(allocation.loan) <= 0.001 ? 'Settled' : 'Active';
+    linked.push(repayment);
+    audit(data, {
+      month,
+      action: 'loan.repayment',
+      record_id: repayment.id,
+      after: { ...repayment, borrower_name: allocation.loan.borrower_name, loan_id: allocation.loan.id, totalRepaid: allocation.loan.repayments.reduce((sum, item) => sum + item.amount, 0), loanBalance: loanRemaining(allocation.loan) }
+    });
+  }
+  return linked;
+}
+
 export function addInflow(month: string, inflow: InflowItem): ApartmentData {
   const data = getApartmentData();
   assertCycleOpen(data, month);
   if (!inflow.description.trim() || !Number.isFinite(inflow.amount) || inflow.amount <= 0) throw new Error('Inflow description and a positive amount are required.');
   if (inflow.type !== undefined && inflow.type !== 'Cash' && inflow.type !== 'Bank') throw new Error('Inflow channel must be Cash or Bank.');
   assertDateInCycle(inflow.date, month);
+  if (inflow.category === 'Staff Loan Repayment') {
+    throw new Error('Record this as a loan repayment and select the borrower so the loan balance is updated.');
+  }
   const m = getMaintenance(data, month);
   const created = {
     ...inflow,
@@ -754,6 +844,58 @@ export function addInflow(month: string, inflow: InflowItem): ApartmentData {
   return data;
 }
 
+export function addLoanRepaymentInflow(month: string, inflow: InflowItem, borrowerName: string): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  if (!inflow.description.trim() || !Number.isFinite(inflow.amount) || inflow.amount <= 0) throw new Error('Inflow description and a positive repayment amount are required.');
+  if (inflow.type !== undefined && inflow.type !== 'Cash' && inflow.type !== 'Bank') throw new Error('Inflow channel must be Cash or Bank.');
+  assertDateInCycle(inflow.date, month);
+  const allocations = allocateLoanRepayment(data, borrowerName, inflow.amount);
+  const borrower = allocations[0].loan.borrower_name;
+  const m = getMaintenance(data, month);
+  const created: InflowItem = {
+    ...inflow,
+    id: makeId('in_repay'),
+    amount: money(inflow.amount),
+    type: inflow.type || 'Cash',
+    category: 'Staff Loan Repayment',
+    date: inflow.date || now().split('T')[0],
+    loan_borrower: borrower
+  };
+  m.inflows.push(created);
+  changeBalance(m, created.type || 'Cash', created.amount, 0);
+  const records = attachRepaymentAllocations(data, allocations, created, month);
+  records.forEach(record => {
+    if (inflow.description && inflow.description !== created.description) record.notes = inflow.description.trim();
+  });
+  audit(data, { month, action: 'inflow.created', record_id: created.id, after: { ...created } });
+  persist(data);
+  return data;
+}
+
+export function linkStaffLoanRepaymentInflow(month: string, inflowId: string, borrowerName: string): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  const m = getMaintenance(data, month);
+  const inflowIndex = m.inflows.findIndex((item, index) => item.id === inflowId || (!item.id && `legacy-in-${index}` === inflowId));
+  if (inflowIndex < 0) throw new Error('Inflow was not found; reload the statement and try again.');
+  const inflow = m.inflows[inflowIndex];
+  if (inflow.category !== 'Staff Loan Repayment') throw new Error('Only Staff Loan Repayment inflows can be linked to a loan.');
+  if ((data.staff_loans || []).some(loan => (loan.repayments || []).some(repayment => repayment.inflow_id === inflow.id && inflow.id))) {
+    throw new Error('This inflow is already linked to a loan.');
+  }
+  const allocations = allocateLoanRepayment(data, borrowerName, inflow.amount);
+  const borrower = allocations[0].loan.borrower_name;
+  const before = { ...inflow };
+  inflow.id = inflow.id || makeId('in_legacy_linked');
+  inflow.loan_borrower = borrower;
+  const records = attachRepaymentAllocations(data, allocations, inflow, month);
+  records.forEach(record => { record.notes = inflow.description; });
+  audit(data, { month, action: 'inflow.updated', record_id: inflow.id, before, after: { ...inflow } });
+  persist(data);
+  return data;
+}
+
 export function updateInflow(month: string, id: string, next: InflowItem): ApartmentData {
   const data = getApartmentData();
   assertCycleOpen(data, month);
@@ -764,6 +906,9 @@ export function updateInflow(month: string, id: string, next: InflowItem): Apart
   const index = m.inflows.findIndex((item, i) => item.id === id || (!item.id && `legacy-in-${i}` === id));
   if (index < 0) throw new Error('Inflow was not found; reload the statement and try again.');
   const before = { ...m.inflows[index] };
+  const linkedRepayments = before.id ? (data.staff_loans || []).flatMap(loan => loan.repayments || []).filter(repayment => repayment.inflow_id === before.id) : [];
+  if (linkedRepayments.length) throw new Error('This receipt is linked to staff loan repayments. Revert it from the loan record, then enter it again to correct the receipt.');
+  if (next.category === 'Staff Loan Repayment' || before.category === 'Staff Loan Repayment') throw new Error('Use the loan repayment form or link this existing receipt so the borrower and loan balance are recorded.');
   changeBalance(m, before.type || 'Cash', -before.amount, 0);
   const updated = {
     ...next,
@@ -787,6 +932,9 @@ export function deleteInflow(month: string, id: string): ApartmentData {
   const index = m.inflows.findIndex((item, i) => item.id === id || (!item.id && `legacy-in-${i}` === id));
   if (index < 0) throw new Error('Inflow was not found; reload the statement and try again.');
   const before = { ...m.inflows[index] };
+  const receiptId = before.id;
+  const linkedLoans = (data.staff_loans || []).filter(loan => (loan.repayments || []).some(repayment => repayment.inflow_id === receiptId));
+  if (linkedLoans.length) throw new Error('This receipt is linked to staff loan repayments. Revert it from the loan history so the account balance and loan records stay in sync.');
   changeBalance(m, before.type || 'Cash', -before.amount, 0);
   m.inflows.splice(index, 1);
   audit(data, { month, action: 'inflow.deleted', record_id: before.id, before, after: null });
@@ -886,11 +1034,12 @@ export function adjustAccountBalance(
   }
 
   const m = getMaintenance(data, month);
-  const currentBalance = channel === 'Cash' ? (m.cash_balance || 0) : (m.bank_balance || 0);
-  const targetBalance = adjustment.type === 'exact'
-    ? money(adjustment.amount)
-    : money(currentBalance + adjustment.amount);
-  const delta = money(targetBalance - currentBalance);
+  const dynamic = computeDynamicStatementBalances(m);
+  const currentBalance = channel === 'Cash' ? dynamic.closingCash : dynamic.closingBank;
+  const delta = adjustment.type === 'exact'
+    ? money(adjustment.amount - currentBalance)
+    : money(adjustment.amount);
+  const targetBalance = money(currentBalance + delta);
 
   const before = {
     channel,
@@ -902,25 +1051,12 @@ export function adjustAccountBalance(
   };
 
   if (channel === 'Cash') {
-    if (adjustment.type === 'exact') {
-      m.cash_balance = targetBalance;
-      m.cash_opening = targetBalance;
-      m.cash_total_in = 0;
-      m.cash_total_out = 0;
-    } else {
-      m.cash_opening = money((m.cash_opening || 0) + delta);
-      m.cash_balance = targetBalance;
-    }
+    // Apply the calibration to the opening baseline so recorded transactions remain intact and the derived closing balance hits the target.
+    m.cash_opening = money((m.cash_opening || 0) + delta);
+    m.cash_balance = targetBalance;
   } else {
-    if (adjustment.type === 'exact') {
-      m.bank_balance = targetBalance;
-      m.bank_opening = targetBalance;
-      m.bank_total_in = 0;
-      m.bank_total_out = 0;
-    } else {
-      m.bank_opening = money((m.bank_opening || 0) + delta);
-      m.bank_balance = targetBalance;
-    }
+    m.bank_opening = money((m.bank_opening || 0) + delta);
+    m.bank_balance = targetBalance;
   }
   m.total_balance = money((m.cash_balance || 0) + (m.bank_balance || 0));
 
@@ -1454,6 +1590,7 @@ export function addStaffLoan(loan: Omit<StaffLoan, 'id' | 'repayments' | 'status
   if (loan.disbursed_channel !== 'Cash' && loan.disbursed_channel !== 'Bank') {
     throw new Error('Disbursal channel must be Cash or Bank.');
   }
+  assertDateInCycle(loan.disbursed_date, loan.disbursed_month_sheet);
 
   const loanId = makeId('loan');
   let expenseId: string | undefined = undefined;
@@ -1514,60 +1651,16 @@ export function addStaffLoan(loan: Omit<StaffLoan, 'id' | 'repayments' | 'status
 
 export function addLoanRepayment(loanId: string, repayment: Omit<LoanRepayment, 'id'>): ApartmentData {
   const data = getApartmentData();
-  assertCycleOpen(data, repayment.monthSheet);
-
-  if (!Number.isFinite(repayment.amount) || repayment.amount <= 0) {
-    throw new Error('A positive repayment amount is required.');
-  }
-  if (repayment.channel !== 'Cash' && repayment.channel !== 'Bank') {
-    throw new Error('Repayment channel must be Cash or Bank.');
-  }
-
-  const loan = (data.staff_loans || []).find(l => l.id === loanId);
-  if (!loan) {
-    throw new Error('Loan record not found.');
-  }
-
-  const inflowId = makeId('in_repay');
-  const m = getMaintenance(data, repayment.monthSheet);
-
-  // Record linked Inflow in the target statement
-  const createdInflow: InflowItem = {
-    id: inflowId,
-    description: `Staff Loan Repayment - ${loan.borrower_name}`,
-    category: 'Staff Loan Repayment',
-    amount: money(repayment.amount),
+  const loan = (data.staff_loans || []).find(item => item.id === loanId);
+  if (!loan) throw new Error('Loan record not found.');
+  const createdDate = repayment.date || now().split('T')[0];
+  return addLoanRepaymentInflow(repayment.monthSheet, {
+    description: `Staff Loan Repayment - ${loan.borrower_name}${repayment.notes?.trim() ? ` — ${repayment.notes.trim()}` : ''}`,
+    amount: repayment.amount,
     type: repayment.channel,
-    date: repayment.date || now().split('T')[0]
-  };
-  m.inflows.push(createdInflow);
-  changeBalance(m, repayment.channel, createdInflow.amount, 0);
-
-  // Record repayment in the loan
-  const repaymentRecord: LoanRepayment = {
-    id: makeId('repay'),
-    amount: money(repayment.amount),
-    date: repayment.date || now().split('T')[0],
-    channel: repayment.channel,
-    monthSheet: repayment.monthSheet,
-    notes: repayment.notes?.trim() || '',
-    inflow_id: inflowId
-  };
-  loan.repayments.push(repaymentRecord);
-
-  // Check if fully repaid
-  const totalRepaid = loan.repayments.reduce((sum, r) => sum + r.amount, 0);
-  loan.status = totalRepaid >= loan.principal_amount ? 'Settled' : 'Active';
-
-  audit(data, {
-    month: repayment.monthSheet,
-    action: 'loan.repayment',
-    record_id: repaymentRecord.id,
-    after: { ...repaymentRecord, totalRepaid, loanBalance: Math.max(0, loan.principal_amount - totalRepaid) }
-  });
-
-  persist(data);
-  return data;
+    category: 'Staff Loan Repayment',
+    date: createdDate
+  }, loan.borrower_name);
 }
 
 export function deleteLoanRepayment(loanId: string, repaymentId: string): ApartmentData {
@@ -1578,28 +1671,41 @@ export function deleteLoanRepayment(loanId: string, repaymentId: string): Apartm
   const rIndex = loan.repayments.findIndex(r => r.id === repaymentId);
   if (rIndex < 0) throw new Error('Repayment record not found.');
 
-  const r = loan.repayments[rIndex];
-  assertCycleOpen(data, r.monthSheet);
-
-  // Revert linked Inflow from maintenance statement
-  const m = getMaintenance(data, r.monthSheet);
-  const inIndex = m.inflows.findIndex(i => i.id === r.inflow_id || (i.description.includes(loan.borrower_name) && i.amount === r.amount));
-  if (inIndex >= 0) {
-    const removedInflow = m.inflows[inIndex];
-    m.inflows.splice(inIndex, 1);
-    changeBalance(m, removedInflow.type || 'Cash', -removedInflow.amount, 0);
+  const repayment = loan.repayments[rIndex];
+  assertCycleOpen(data, repayment.monthSheet);
+  if (!repayment.inflow_id) {
+    throw new Error('This repayment has no linked receipt, so it cannot be safely reverted automatically. Reconcile the receipt link first.');
   }
+  const linked = (data.staff_loans || []).flatMap(owner => (owner.repayments || [])
+    .filter(item => item.inflow_id === repayment.inflow_id)
+    .map(item => ({ loan: owner, repayment: item })));
+  if (!linked.length || linked.some(item => item.repayment.monthSheet !== repayment.monthSheet)) {
+    throw new Error('Linked loan records do not match the receipt month. Reconcile the loan history before reverting it.');
+  }
+  linked.forEach(item => assertCycleOpen(data, item.repayment.monthSheet));
 
-  loan.repayments.splice(rIndex, 1);
-  const totalRepaid = loan.repayments.reduce((sum, item) => sum + item.amount, 0);
-  loan.status = totalRepaid >= loan.principal_amount ? 'Settled' : 'Active';
+  // A receipt may be allocated across loans; removing any allocation reverts the full receipt and all shares.
+  const m = getMaintenance(data, repayment.monthSheet);
+  const inflowIndex = m.inflows.findIndex(item => item.id === repayment.inflow_id);
+  if (inflowIndex < 0) throw new Error('The linked receipt is missing from the statement. Reconcile it before reverting this repayment.');
+  const linkedAmount = money(linked.reduce((sum, item) => sum + item.repayment.amount, 0));
+  if (Math.abs(linkedAmount - m.inflows[inflowIndex].amount) > 0.01) {
+    throw new Error('The linked allocations do not match the receipt amount. Reconcile the loan history before reverting it.');
+  }
+  const removedInflow = m.inflows[inflowIndex];
+  m.inflows.splice(inflowIndex, 1);
+  changeBalance(m, removedInflow.type || 'Cash', -removedInflow.amount, 0);
 
-  audit(data, {
-    month: r.monthSheet,
-    action: 'loan.repayment.deleted',
-    record_id: repaymentId,
-    before: { ...r }
-  });
+  for (const item of linked) {
+    item.loan.repayments = (item.loan.repayments || []).filter(existing => existing.id !== item.repayment.id);
+    item.loan.status = loanRemaining(item.loan) <= 0.001 ? 'Settled' : 'Active';
+    audit(data, {
+      month: item.repayment.monthSheet,
+      action: 'loan.repayment.deleted',
+      record_id: item.repayment.id,
+      before: { ...item.repayment, loan_id: item.loan.id }
+    });
+  }
 
   persist(data);
   return data;
@@ -1611,6 +1717,9 @@ export function deleteStaffLoan(loanId: string): ApartmentData {
   if (loanIndex < 0) throw new Error('Loan record not found.');
 
   const loan = data.staff_loans![loanIndex];
+  if ((loan.repayments || []).length > 0) {
+    throw new Error('This loan has repayment history. Revert each linked repayment first, then delete the loan.');
+  }
 
   // If loan disbursal expense was in an open cycle, clean it up
   if (loan.expense_id && data.cycles[loan.disbursed_month_sheet]?.status === 'open') {

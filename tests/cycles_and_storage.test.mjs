@@ -17,6 +17,7 @@ globalThis.CustomEvent = class {
 };
 
 const storage = await import('../src/services/storage.ts');
+const { computeDynamicStatementBalances } = await import('../src/services/calculations.ts');
 
 let passedCount = 0;
 let failedCount = 0;
@@ -462,8 +463,9 @@ runTest('October 2026 initializes with Bank Balance = 78,156.04 and Total Liquid
 runTest('Admin can directly adjust Bank and Cash balances with positive and negative amounts in open cycles', () => {
   const dataBefore = storage.getApartmentData();
   const octMaintBefore = dataBefore.maintenance_statements.find(s => s.sheet_name === 'October 2026');
-  const initialBank = octMaintBefore.bank_balance; // 78156.04
-  const initialCash = octMaintBefore.cash_balance; // -156.04
+  const initialDynamic = computeDynamicStatementBalances(octMaintBefore);
+  const initialBank = initialDynamic.closingBank;
+  const initialCash = initialDynamic.closingCash;
 
   // 1. Add delta to Bank Balance (+500)
   storage.adjustAccountBalance('October 2026', 'Bank', {
@@ -474,6 +476,7 @@ runTest('Admin can directly adjust Bank and Cash balances with positive and nega
 
   let octMaint = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026');
   assert.strictEqual(octMaint.bank_balance, Math.round((initialBank + 500) * 100) / 100);
+  assert.strictEqual(computeDynamicStatementBalances(octMaint).closingBank, Math.round((initialBank + 500) * 100) / 100);
   assert.strictEqual(octMaint.total_balance, Math.round((octMaint.cash_balance + octMaint.bank_balance) * 100) / 100);
 
   // 2. Subtract delta from Cash in Hand (-1000)
@@ -485,6 +488,7 @@ runTest('Admin can directly adjust Bank and Cash balances with positive and nega
 
   octMaint = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026');
   assert.strictEqual(octMaint.cash_balance, Math.round((initialCash - 1000) * 100) / 100);
+  assert.strictEqual(computeDynamicStatementBalances(octMaint).closingCash, Math.round((initialCash - 1000) * 100) / 100);
   assert.strictEqual(octMaint.total_balance, Math.round((octMaint.cash_balance + octMaint.bank_balance) * 100) / 100);
 
   // 3. Set exact balance (e.g. set Bank to 80,000 and Cash to 2,000)
@@ -502,6 +506,8 @@ runTest('Admin can directly adjust Bank and Cash balances with positive and nega
   octMaint = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026');
   assert.strictEqual(octMaint.bank_balance, 80000);
   assert.strictEqual(octMaint.cash_balance, 2000);
+  assert.strictEqual(computeDynamicStatementBalances(octMaint).closingBank, 80000, 'Exact Bank calibration must match the displayed ledger balance');
+  assert.strictEqual(computeDynamicStatementBalances(octMaint).closingCash, 2000, 'Exact Cash calibration must match the displayed ledger balance');
   assert.strictEqual(octMaint.total_balance, 82000);
 
   // 4. Closed cycles block adjustments
@@ -511,6 +517,82 @@ runTest('Admin can directly adjust Bank and Cash balances with positive and nega
       amount: 50000
     });
   }, /locked legacy cycle/);
+});
+
+runTest('Cash and Bank inflows and expenses update only the selected account and reverse cleanly', () => {
+  const currency = value => Math.round((value + Number.EPSILON) * 100) / 100;
+  let data = storage.getApartmentData();
+  const initial = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const initialDynamic = computeDynamicStatementBalances(initial);
+  const initialCash = initialDynamic.closingCash;
+  const initialBank = initialDynamic.closingBank;
+
+  data = storage.addInflow('October 2026', {
+    description: 'Balance test inflow', amount: 123.45, category: 'Other', type: 'Cash', date: '2026-10-15'
+  });
+  let statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  let inflow = statement.inflows.find(item => item.description === 'Balance test inflow');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash + 123.45));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank));
+
+  data = storage.updateInflow('October 2026', inflow.id, { ...inflow, amount: 200, type: 'Bank' });
+  statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank + 200));
+
+  data = storage.deleteInflow('October 2026', inflow.id);
+  statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank));
+
+  data = storage.addExpense('October 2026', {
+    description: 'Balance test expense', amount: 100, category: 'Miscellaneous', type: 'Cash', status: 'Paid', date: '2026-10-15'
+  });
+  statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const expense = statement.expenses.find(item => item.description === 'Balance test expense');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash - 100));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank));
+
+  data = storage.updateExpense('October 2026', expense.id, { ...expense, amount: 150, type: 'Bank' });
+  statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank - 150));
+
+  data = storage.deleteExpense('October 2026', expense.id);
+  statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(initialCash));
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(initialBank));
+});
+
+runTest('Exact balance calibration preserves transaction history and targets the displayed ledger balance', () => {
+  const currency = value => Math.round((value + Number.EPSILON) * 100) / 100;
+  const data = storage.getApartmentData();
+  const original = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const originalDynamic = computeDynamicStatementBalances(original);
+  const originalCashOpening = original.cash_opening;
+  const originalBankOpening = original.bank_opening;
+  const ledgerBefore = JSON.stringify({ flats: original.flats, inflows: original.inflows, expenses: original.expenses, transfers: original.transfers });
+
+  // Simulate a stale stored balance like the mismatch found in the supplied backup.
+  const storedData = JSON.parse(store.get('rockcliff_apartment_data_v10'));
+  const storedStatement = storedData.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  storedStatement.bank_balance = originalDynamic.closingBank - 1790.78;
+  store.set('rockcliff_apartment_data_v10', JSON.stringify(storedData));
+
+  const bankTarget = originalDynamic.closingBank + 250;
+  let adjusted = storage.adjustAccountBalance('October 2026', 'Bank', { type: 'exact', amount: bankTarget, reason: 'Bank statement calibration' });
+  let statement = adjusted.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(statement.bank_balance), currency(bankTarget), 'Stored Bank balance must match the exact target');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingBank), currency(bankTarget), 'Derived Bank balance must match the exact target');
+  assert.strictEqual(currency(statement.bank_opening), currency(originalBankOpening + 250), 'Calibration must apply only the target delta to opening Bank');
+
+  const cashTarget = originalDynamic.closingCash + 500;
+  adjusted = storage.adjustAccountBalance('October 2026', 'Cash', { type: 'exact', amount: cashTarget, reason: 'Cash count calibration' });
+  statement = adjusted.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(currency(statement.cash_balance), currency(cashTarget), 'Stored Cash balance must match the exact target');
+  assert.strictEqual(currency(computeDynamicStatementBalances(statement).closingCash), currency(cashTarget), 'Derived Cash balance must match the exact target');
+  assert.strictEqual(currency(statement.cash_opening), currency(originalCashOpening + 500), 'Calibration must apply only the target delta to opening Cash');
+  assert.strictEqual(JSON.stringify({ flats: statement.flats, inflows: statement.inflows, expenses: statement.expenses, transfers: statement.transfers }), ledgerBefore, 'Calibration must preserve transaction history');
 });
 
 // 17. BILLED VS PAID EXPENSE ACCOUNTING
@@ -580,6 +662,47 @@ runTest('Flat owners can change password and admin can reset flat PIN to default
   auth.changeAdminPassword('adminSuperSecret2026');
   assert.strictEqual(auth.verifyAdminPassword('adminSuperSecret2026'), true, 'Admin custom password verified');
   auth.changeAdminPassword('admin'); // restore default
+});
+
+runTest('Deleting a loan disbursement expense also removes its linked loan and restores the account balance', () => {
+  const before = storage.getApartmentData();
+  const initialCash = before.maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance;
+  const withLoan = storage.addStaffLoan({
+    borrower_name: 'Expense Delete Test', designation: 'Staff', principal_amount: 2500,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-14', disbursed_month_sheet: 'October 2026', notes: 'Test disbursement'
+  });
+  const loan = withLoan.staff_loans.find(item => item.borrower_name === 'Expense Delete Test');
+  assert(loan?.expense_id, 'Loan should reference its generated disbursement expense');
+
+  const deleted = storage.deleteExpense('October 2026', loan.expense_id);
+  const statement = deleted.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(deleted.staff_loans.some(item => item.id === loan.id), false, 'Linked loan record should be removed');
+  assert.strictEqual(statement.expenses.some(item => item.id === loan.expense_id), false, 'Disbursement expense should be removed');
+  assert.strictEqual(statement.cash_balance, initialCash, 'Deleting the paid disbursement should restore Cash exactly once');
+  assert(deleted.cycle_audit.some(event => event.action === 'loan.deleted' && event.record_id === loan.id), 'Loan deletion should be audited');
+});
+
+runTest('Deleting a loan disbursement expense is blocked while repayment history exists', () => {
+  const before = storage.getApartmentData();
+  const initialCash = before.maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance;
+  const withLoan = storage.addStaffLoan({
+    borrower_name: 'Repayment Guard Test', designation: 'Staff', principal_amount: 1800,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-14', disbursed_month_sheet: 'October 2026', notes: 'Test disbursement'
+  });
+  const loan = withLoan.staff_loans.find(item => item.borrower_name === 'Repayment Guard Test');
+  const withRepayment = storage.addLoanRepayment(loan.id, {
+    amount: 300, channel: 'Cash', date: '2026-10-20', monthSheet: 'October 2026', notes: 'Test repayment'
+  });
+  const balanceBeforeDelete = withRepayment.maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance;
+
+  assert.throws(() => storage.deleteExpense('October 2026', loan.expense_id), /repayment history.*revert each linked repayment/i);
+  const after = storage.getApartmentData();
+  const statement = after.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert(after.staff_loans.some(item => item.id === loan.id), 'Loan must remain when deletion is blocked');
+  assert(statement.expenses.some(item => item.id === loan.expense_id), 'Disbursement expense must remain when deletion is blocked');
+  assert.strictEqual(statement.cash_balance, balanceBeforeDelete, 'Blocked deletion must not change account balance');
+  assert.strictEqual(after.staff_loans.find(item => item.id === loan.id).repayments.length, 1, 'Repayment history must remain intact');
+  assert.strictEqual(statement.cash_balance, initialCash - 1800 + 300);
 });
 
 // 19. STAFF LOANS & ADVANCES WITH CASH/BANK REPAYMENTS
@@ -653,7 +776,74 @@ runTest('Staff loan disbursal and ad-hoc cash/bank repayments correctly update l
   assert.strictEqual(afterRevertedMaint.bank_balance, initialBank, 'Bank balance restored upon reverting repayment');
 });
 
-// 20. FLAT OVERPAYMENT & SIGNED ADVANCE (+/-) ROLLOVER DEDUCTION
+// 20. OLDEST-FIRST STAFF LOAN INFLOW ALLOCATION AND SAFE REVERSAL
+runTest('Generic staff loan receipts allocate oldest-first, link existing receipts without double-counting, and revert atomically', () => {
+  let data = storage.getApartmentData();
+  const beforeCash = data.maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance;
+  const first = storage.addStaffLoan({
+    borrower_name: '  Test   Borrower ', designation: 'Staff', principal_amount: 2000,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-03', disbursed_month_sheet: 'October 2026', notes: ''
+  }).staff_loans.find(loan => loan.borrower_name.toLowerCase().includes('test'));
+  const second = storage.addStaffLoan({
+    borrower_name: 'test borrower', designation: 'Staff', principal_amount: 3000,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-08', disbursed_month_sheet: 'October 2026', notes: ''
+  }).staff_loans.filter(loan => loan.borrower_name.toLowerCase().includes('test')).sort((a, b) => a.disbursed_date.localeCompare(b.disbursed_date))[1];
+  assert(first && second, 'Both same-borrower loan records should exist');
+  const afterDisbursalCash = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance;
+
+  assert.throws(() => storage.addInflow('October 2026', {
+    description: 'Unlinked loan repayment', amount: 100, type: 'Cash', category: 'Staff Loan Repayment', date: '2026-10-11'
+  }), /select the borrower/);
+
+  const linked = storage.addLoanRepaymentInflow('October 2026', {
+    description: 'Cash repayment', amount: 2500, type: 'Cash', category: 'Staff Loan Repayment', date: '2026-10-11'
+  }, 'TEST borrower');
+  const linkedFirst = linked.staff_loans.find(loan => loan.id === first.id);
+  const linkedSecond = linked.staff_loans.find(loan => loan.id === second.id);
+  const allocations = [linkedFirst, linkedSecond].map(loan => loan.repayments.at(-1).amount);
+  assert.deepStrictEqual(allocations, [2000, 500], 'Receipt should pay the oldest loan first and spill the remainder to the next loan');
+  const receipt = linked.maintenance_statements.find(s => s.sheet_name === 'October 2026').inflows.find(i => i.category === 'Staff Loan Repayment' && i.amount === 2500);
+  assert(receipt, 'Receipt should be present in the inflow statement');
+  assert.strictEqual(linkedFirst.status, 'Settled');
+  assert.strictEqual(linkedSecond.status, 'Active');
+  assert.strictEqual(linked.maintenance_statements.find(s => s.sheet_name === 'October 2026').cash_balance, afterDisbursalCash + 2500, 'Cash should increase only by the receipt amount');
+  assert.throws(() => storage.deleteInflow('October 2026', receipt.id), /linked to staff loan repayments/);
+
+  const pendingReceipt = storage.addInflow('October 2026', {
+    description: 'Old receipt awaiting matching', amount: 200, type: 'Bank', category: 'Miscellaneous Society Inflow', date: '2026-10-12'
+  });
+  const legacyStore = JSON.parse(store.get('rockcliff_apartment_data_v10'));
+  const legacyStatement = legacyStore.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const legacyReceipt = legacyStatement.inflows.at(-1);
+  legacyReceipt.category = 'Staff Loan Repayment';
+  delete legacyReceipt.id;
+  store.set('rockcliff_apartment_data_v10', JSON.stringify(legacyStore));
+  const syntheticReceiptId = `legacy-in-${legacyStatement.inflows.length - 1}`;
+  const beforeLink = { ...legacyStatement, inflows: [...legacyStatement.inflows] };
+  const beforeBankBalance = legacyStatement.bank_balance;
+  const linkedExisting = storage.linkStaffLoanRepaymentInflow('October 2026', syntheticReceiptId, 'test borrower');
+  const afterLink = linkedExisting.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const linkedLegacyReceipt = afterLink.inflows.find(item => item.loan_borrower?.toLowerCase() === 'test borrower' && item.description === 'Old receipt awaiting matching');
+  assert.strictEqual(afterLink.bank_balance, beforeBankBalance, 'Linking an existing receipt must not alter account balances');
+  assert(linkedLegacyReceipt?.id, 'Linking a legacy receipt should assign it a real ID');
+  const oldShares = linkedExisting.staff_loans.flatMap(loan => loan.repayments).filter(r => r.inflow_id === linkedLegacyReceipt.id);
+  assert.strictEqual(oldShares.reduce((sum, item) => sum + item.amount, 0), 200, 'Existing receipt should have linked allocations summing to its original amount');
+  assert.throws(() => storage.addLoanRepaymentInflow('October 2026', {
+    description: 'Too much', amount: 999999, type: 'Cash', category: 'Staff Loan Repayment', date: '2026-10-13'
+  }, 'test borrower'), /exceeds .* outstanding loan balance/);
+
+  const splitAllocation = linkedExisting.staff_loans.flatMap(loan => loan.repayments).find(r => r.inflow_id === receipt.id);
+  const reverted = storage.deleteLoanRepayment(first.id, linkedFirst.repayments.at(-1).id);
+  assert.strictEqual(reverted.staff_loans.find(loan => loan.id === first.id).status, 'Active', 'Reversal should reopen a settled loan');
+  assert.strictEqual(reverted.staff_loans.find(loan => loan.id === second.id).repayments.some(r => r.inflow_id === receipt.id), false, 'Reversing one allocation must remove all shares of that receipt');
+  const afterRevert = reverted.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(afterRevert.inflows.some(i => i.id === receipt.id), false, 'Full split receipt should be removed on group reversal');
+  assert.strictEqual(afterRevert.cash_balance, afterDisbursalCash, 'The split receipt balance should be reversed exactly once');
+  assert(splitAllocation, 'The linked existing receipt should retain its split-allocation provenance before reversal');
+  assert.strictEqual(afterRevert.cash_balance - beforeCash, -5000, 'Ordinary loan disbursals remain reflected in account balances');
+});
+
+// 21. FLAT OVERPAYMENT & SIGNED ADVANCE (+/-) ROLLOVER DEDUCTION
 runTest('Flat overpayment records signed advance credit and automatically reduces subsequent month total payable', () => {
   const data = storage.getApartmentData();
   const octMaint = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');

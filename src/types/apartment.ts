@@ -72,8 +72,10 @@ export interface InflowItem {
   description: string;
   amount: number;
   category?: string;
+  category_tags?: string[];
   type?: 'Cash' | 'Bank';
   date?: string;
+  loan_borrower?: string;
 }
 
 export interface LoanRepayment {

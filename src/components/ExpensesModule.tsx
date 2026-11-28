@@ -13,6 +13,8 @@ interface ExpensesModuleProps {
   onUpdateExpense: (month: string, id: string, expense: ExpenseItem) => boolean;
   onDeleteExpense: (month: string, id: string) => boolean;
   onAddInflow: (month: string, inflow: InflowItem) => boolean;
+  onAddLoanRepaymentInflow?: (month: string, inflow: InflowItem, borrower: string) => boolean;
+  onLinkLoanRepaymentInflow?: (month: string, inflowId: string, borrower: string) => boolean;
   onUpdateInflow: (month: string, id: string, inflow: InflowItem) => boolean;
   onDeleteInflow: (month: string, id: string) => boolean;
   onAddTransfer: (month: string, transfer: Omit<BalanceTransfer, 'id'>) => boolean;
@@ -83,6 +85,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   onUpdateExpense,
   onDeleteExpense,
   onAddInflow,
+  onAddLoanRepaymentInflow,
+  onLinkLoanRepaymentInflow,
   onUpdateInflow,
   onDeleteInflow,
   onAddTransfer,
@@ -114,6 +118,10 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   const [amt, setAmt] = useState<number>(0);
   const [category, setCategory] = useState('');
   const [inflowCategory, setInflowCategory] = useState('');
+  const [inflowBorrower, setInflowBorrower] = useState('');
+  const [linkingInflow, setLinkingInflow] = useState<InflowItem | null>(null);
+  const [linkingInflowId, setLinkingInflowId] = useState<string | null>(null);
+  const [linkingBorrower, setLinkingBorrower] = useState('');
   const [expenseType, setExpenseType] = useState<'Cash' | 'Bank'>('Cash');
   const [entryKind, setEntryKind] = useState<'expense' | 'inflow' | 'transfer'>('expense');
   const [expenseStatus, setExpenseStatus] = useState<'Paid' | 'Billed'>('Paid');
@@ -147,7 +155,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   const [loanDesignation, setLoanDesignation] = useState('Building Watchman');
   const [loanPrincipal, setLoanPrincipal] = useState<number>(5000);
   const [loanChannel, setLoanChannel] = useState<'Cash' | 'Bank'>('Cash');
-  const [loanDate, setLoanDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [loanDate, setLoanDate] = useState<string>(() => getFirstOfMonth(selectedMonth));
   const [loanCycle, setLoanCycle] = useState<string>(selectedMonth);
   const [loanNotes, setLoanNotes] = useState('');
 
@@ -155,7 +163,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   const [repaymentLoan, setRepaymentLoan] = useState<StaffLoan | null>(null);
   const [repaymentAmount, setRepaymentAmount] = useState<number>(1000);
   const [repaymentChannel, setRepaymentChannel] = useState<'Cash' | 'Bank'>('Cash');
-  const [repaymentDate, setRepaymentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [repaymentDate, setRepaymentDate] = useState<string>(() => getFirstOfMonth(selectedMonth));
   const [repaymentCycle, setRepaymentCycle] = useState<string>(selectedMonth);
   const [repaymentNotes, setRepaymentNotes] = useState('');
 
@@ -170,6 +178,31 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   }
 
   const dynamicBalances = computeDynamicStatementBalances(currentStatement);
+  const normalizeBorrower = (name: string) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const borrowerOptions = Array.from(new Map(
+    staffLoans
+      .filter(loan => Math.max(0, loan.principal_amount - (loan.repayments || []).reduce((sum, repayment) => sum + repayment.amount, 0)) > 0)
+      .map(loan => [normalizeBorrower(loan.borrower_name), loan.borrower_name.trim()])
+  ).values()).map(name => ({
+    name,
+    outstanding: staffLoans
+      .filter(loan => normalizeBorrower(loan.borrower_name) === normalizeBorrower(name))
+      .reduce((sum, loan) => sum + Math.max(0, loan.principal_amount - (loan.repayments || []).reduce((total, repayment) => total + repayment.amount, 0)), 0)
+  }));
+  const selectedBorrowerBalance = borrowerOptions.find(option => normalizeBorrower(option.name) === normalizeBorrower(inflowBorrower))?.outstanding || 0;
+  const inflowIsLinkedToLoan = (inflow: InflowItem) => Boolean(inflow.id && staffLoans.some(loan => (loan.repayments || []).some(repayment => repayment.inflow_id === inflow.id)));
+  const loanAllocationsForInflow = (inflow: InflowItem) => inflow.id
+    ? staffLoans.flatMap(loan => (loan.repayments || [])
+      .filter(repayment => repayment.inflow_id === inflow.id)
+      .map(repayment => ({ loan, repayment })))
+    : [];
+  const isUnlinkedLoanReceipt = (inflow: InflowItem) => inflow.category === 'Staff Loan Repayment' && !inflowIsLinkedToLoan(inflow);
+  // A single receipt may be split across several loans; reverting any share reverses the whole receipt.
+  const repaymentSharesFor = (repayment: LoanRepayment) => repayment.inflow_id
+    ? staffLoans.flatMap(loan => (loan.repayments || [])
+      .filter(item => item.inflow_id === repayment.inflow_id)
+      .map(item => ({ loan, repayment: item })))
+    : [];
 
   // Filter expenses
   const filteredExpenses = currentStatement.expenses.filter(e => {
@@ -217,6 +250,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     setAmt(0);
     setCategory('');
     setInflowCategory('');
+    setInflowBorrower('');
     setExpenseType('Cash');
     setExpenseStatus('Paid');
     setInflowDescription('');
@@ -258,6 +292,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     setInflowAmount(inflow.amount);
     setInflowType(inflow.type || 'Cash');
     setInflowCategory(inflow.category || 'Miscellaneous Society Inflow');
+    setInflowBorrower(inflow.loan_borrower || '');
     setShowAddModal(true);
   };
 
@@ -281,6 +316,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     if (!canEdit) return;
     let saved = false;
     const saveMonth = editingExpenseId || editingInflowId || editingTransferId ? currentStatement.sheet_name : targetCycle;
+
+    if (editingInflowId && currentStatement.inflows.some(inflow => inflow.id === editingInflowId && (inflow.category === 'Staff Loan Repayment' || staffLoans.some(loan => (loan.repayments || []).some(r => r.inflow_id === editingInflowId))))) {
+      alert('This receipt is linked to a staff loan. Revert it from the loan history, then enter it again to correct the amount or account.');
+      return;
+    }
 
     if (entryKind === 'expense') {
       if (!category) {
@@ -311,7 +351,17 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         category: inflowCategory,
         date: entryDate
       };
-      saved = editingInflowId ? onUpdateInflow(saveMonth, editingInflowId, next) : onAddInflow(saveMonth, next);
+      if (!editingInflowId && inflowCategory === 'Staff Loan Repayment') {
+        if (!inflowBorrower) {
+          alert('Please select the borrower whose loan is being repaid.');
+          return;
+        }
+        saved = onAddLoanRepaymentInflow
+          ? onAddLoanRepaymentInflow(saveMonth, next, inflowBorrower)
+          : false;
+      } else {
+        saved = editingInflowId ? onUpdateInflow(saveMonth, editingInflowId, next) : onAddInflow(saveMonth, next);
+      }
     } else {
       if (!Number.isFinite(transferAmount) || transferAmount <= 0) return;
       const destination: 'Cash' | 'Bank' = transferFrom === 'Cash' ? 'Bank' : 'Cash';
@@ -335,6 +385,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     setEditingTransferId(null);
     setInflowDescription('');
     setInflowAmount(0);
+    setInflowBorrower('');
     setTransferDescription('');
     setTransferAmount(0);
   };
@@ -373,18 +424,24 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
       alert('Please enter a positive repayment amount.');
       return;
     }
-    if (onAddLoanRepayment) {
-      const ok = onAddLoanRepayment(repaymentLoan.id, {
-        amount: repaymentAmount,
-        channel: repaymentChannel,
-        date: repaymentDate,
-        monthSheet: repaymentCycle,
-        notes: repaymentNotes.trim()
-      });
-      if (ok) {
-        setRepaymentLoan(null);
-        setRepaymentNotes('');
-      }
+    const ok = onAddLoanRepaymentInflow
+      ? onAddLoanRepaymentInflow(repaymentCycle, {
+          description: repaymentNotes.trim() || `Staff Loan Repayment - ${repaymentLoan.borrower_name}`,
+          amount: repaymentAmount,
+          type: repaymentChannel,
+          category: 'Staff Loan Repayment',
+          date: repaymentDate
+        }, repaymentLoan.borrower_name)
+      : onAddLoanRepayment?.(repaymentLoan.id, {
+          amount: repaymentAmount,
+          channel: repaymentChannel,
+          date: repaymentDate,
+          monthSheet: repaymentCycle,
+          notes: repaymentNotes.trim()
+        }) || false;
+    if (ok) {
+      setRepaymentLoan(null);
+      setRepaymentNotes('');
     }
   };
 
@@ -695,7 +752,15 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                             </button>
                           )}
                           <button onClick={() => openEditExpense(exp, currentStatement.expenses.indexOf(exp))} className="text-blue-700 font-semibold mr-3">Edit</button>
-                          <button onClick={() => { if (window.confirm(`Delete expense “${exp.description}”?`)) onDeleteExpense(currentStatement.sheet_name, exp.id || `legacy-exp-${currentStatement.expenses.indexOf(exp)}`); }} className="text-rose-700 font-semibold">Delete</button>
+                          <button onClick={() => {
+                            const linkedLoan = staffLoans.find(loan => loan.expense_id === exp.id);
+                            const confirmation = linkedLoan
+                              ? `Delete this loan disbursement expense and the linked loan for ${linkedLoan.borrower_name}? Repayment history must be reverted first.`
+                              : `Delete expense “${exp.description}”?`;
+                            if (window.confirm(confirmation)) {
+                              onDeleteExpense(currentStatement.sheet_name, exp.id || `legacy-exp-${currentStatement.expenses.indexOf(exp)}`);
+                            }
+                          }} className="text-rose-700 font-semibold">Delete</button>
                         </td>
                       )}
                     </tr>
@@ -742,8 +807,12 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         )}
 
         <div className="overflow-x-auto"><table className="w-full text-left text-xs border-collapse">
-          <thead><tr className="bg-slate-100 text-slate-600 uppercase font-semibold text-[11px] tracking-wider border-b border-slate-200"><th className="py-3 px-4">Date</th><th className="py-3 px-4">Inflow Description</th><th className="py-3 px-4">Category</th><th className="py-3 px-4">Account</th><th className="py-3 px-4 text-right">Amount</th>{canEdit && <th className="py-3 px-4 text-right">Actions</th>}</tr></thead>
-          <tbody className="divide-y divide-slate-100">{currentStatement.inflows.length === 0 ? <tr><td colSpan={canEdit ? 6 : 5} className="py-6 text-center text-slate-400">No inflows recorded.</td></tr> : currentStatement.inflows.map((inflow, index) => <tr key={inflow.id || `legacy-in-${index}`} className="hover:bg-slate-50"><td className="py-3 px-4 font-mono text-slate-500">{inflow.date || '—'}</td><td className="py-3 px-4 font-semibold text-slate-900">{inflow.description}</td><td className="py-3 px-4"><span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">{inflow.category || 'Miscellaneous'}</span></td><td className="py-3 px-4">{inflow.type || 'Cash'}</td><td className="py-3 px-4 text-right font-bold text-emerald-700">{formatINR(inflow.amount)}</td>{canEdit && <td className="py-3 px-4 text-right whitespace-nowrap"><button onClick={() => openEditInflow(inflow, index)} className="text-blue-700 font-semibold mr-3">Edit</button><button onClick={() => { if (window.confirm(`Delete inflow “${inflow.description}”?`)) onDeleteInflow(currentStatement.sheet_name, inflow.id || `legacy-in-${index}`); }} className="text-rose-700 font-semibold">Delete</button></td>}</tr>)}</tbody>
+          <thead><tr className="bg-slate-100 text-slate-600 uppercase font-semibold text-[11px] tracking-wider border-b border-slate-200"><th className="py-3 px-4">Date</th><th className="py-3 px-4">Inflow Description</th><th className="py-3 px-4">Category / Loan Allocation</th><th className="py-3 px-4">Account</th><th className="py-3 px-4 text-right">Amount</th>{canEdit && <th className="py-3 px-4 text-right">Actions</th>}</tr></thead>
+          <tbody className="divide-y divide-slate-100">{currentStatement.inflows.length === 0 ? <tr><td colSpan={canEdit ? 6 : 5} className="py-6 text-center text-slate-400">No inflows recorded.</td></tr> : currentStatement.inflows.map((inflow, index) => {
+            const allocations = loanAllocationsForInflow(inflow);
+            const linked = inflowIsLinkedToLoan(inflow);
+            return <tr key={inflow.id || `legacy-in-${index}`} className="hover:bg-slate-50"><td className="py-3 px-4 font-mono text-slate-500">{inflow.date || '—'}</td><td className="py-3 px-4 font-semibold text-slate-900">{inflow.description}</td><td className="py-3 px-4"><span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">{inflow.category || 'Miscellaneous'}</span>{(inflow.loan_borrower || allocations.length > 0) && <div className="mt-1 text-[10px] font-semibold text-slate-700">Borrower: {inflow.loan_borrower || allocations[0]?.loan.borrower_name}</div>}{allocations.map(({ loan, repayment }) => <div key={repayment.id} className="text-[10px] text-slate-500">Loan {loan.disbursed_date}: {formatINR(repayment.amount)}</div>)}{!allocations.length && inflow.category === 'Staff Loan Repayment' && <div className="text-[10px] text-amber-700">Not linked to a loan</div>}</td><td className="py-3 px-4">{inflow.type || 'Cash'}</td><td className="py-3 px-4 text-right font-bold text-emerald-700">{formatINR(inflow.amount)}</td>{canEdit && <td className="py-3 px-4 text-right whitespace-nowrap">{isUnlinkedLoanReceipt(inflow) && <button onClick={() => { setLinkingInflow(inflow); setLinkingInflowId(inflow.id || `legacy-in-${index}`); setLinkingBorrower(''); }} className="text-emerald-700 font-semibold mr-3">Link to loan</button>}{linked ? <span className="text-[10px] text-slate-500 mr-3">Revert via loan history</span> : <><button onClick={() => openEditInflow(inflow, index)} className="text-blue-700 font-semibold mr-3">Edit</button><button onClick={() => { if (window.confirm(`Delete inflow “${inflow.description}”?`)) onDeleteInflow(currentStatement.sheet_name, inflow.id || `legacy-in-${index}`); }} className="text-rose-700 font-semibold">Delete</button></>}</td>}</tr>;
+          })}</tbody>
         </table></div>
       </div>
 
@@ -779,7 +848,12 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
               {canEdit && (
                 <button
                   type="button"
-                  onClick={() => { setLoanCycle(selectedMonth); setShowLoanModal(true); }}
+                  onClick={() => {
+                    setLoanCycle(selectedMonth);
+                    // Keep the disbursal date inside the target cycle so a valid default never fails validation.
+                    setLoanDate(prev => (prev >= getFirstOfMonth(selectedMonth) && prev <= getLastOfMonth(selectedMonth)) ? prev : getFirstOfMonth(selectedMonth));
+                    setShowLoanModal(true);
+                  }}
                   className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center space-x-1"
                 >
                   <Plus size={14} />
@@ -858,6 +932,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                             setRepaymentLoan(loan);
                             setRepaymentAmount(Math.min(1000, remainingBal));
                             setRepaymentCycle(selectedMonth);
+                            // Keep the date inside the chosen cycle so the repayment is never rejected as out of range.
+                            setRepaymentDate(prev => (prev >= getFirstOfMonth(selectedMonth) && prev <= getLastOfMonth(selectedMonth)) ? prev : getFirstOfMonth(selectedMonth));
                           }}
                           className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center space-x-1"
                         >
@@ -888,11 +964,19 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                           Repayment History ({loan.repayments.length}):
                         </span>
                         <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
-                          {loan.repayments.map((r) => (
+                          {loan.repayments.map((r) => {
+                            const shares = repaymentSharesFor(r);
+                            const shareTotal = shares.reduce((sum, item) => sum + item.repayment.amount, 0);
+                            const isSplit = shares.length > 1;
+                            const revertWarning = isSplit
+                              ? `This receipt of ${formatINR(shareTotal)} on ${r.date} was split across ${shares.length} loans (${shares.map(item => `${item.loan.borrower_name}: ${formatINR(item.repayment.amount)}`).join(', ')}).\n\nReverting it will reverse the whole receipt, remove all ${shares.length} loan allocations, and remove ${formatINR(shareTotal)} from the ${r.channel} balance.`
+                              : `Revert repayment of ${formatINR(r.amount)} on ${r.date}? This removes it from the ${r.channel} balance.`;
+                            return (
                             <div key={r.id} className="flex items-center justify-between p-1.5 bg-white rounded-lg border border-slate-100 text-[11px]">
                               <div>
                                 <span className="font-bold text-slate-800">{r.date}</span>
                                 <span className="text-[10px] text-slate-400 ml-1.5">via {r.channel} ({r.monthSheet})</span>
+                                {isSplit && <span className="ml-1.5 text-[10px] font-bold text-violet-700" title="This repayment shares one receipt with other loan records">split receipt</span>}
                                 {r.notes && <span className="text-[10px] text-slate-500 italic block">{r.notes}</span>}
                               </div>
                               <div className="flex items-center space-x-2">
@@ -901,7 +985,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      if (window.confirm(`Revert repayment of ${formatINR(r.amount)} on ${r.date}?`)) {
+                                      if (window.confirm(revertWarning)) {
                                         onDeleteLoanRepayment?.(loan.id, r.id);
                                       }
                                     }}
@@ -913,7 +997,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                                 )}
                               </div>
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -989,6 +1074,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                       if (!inflowDescription || PRESET_INFLOW_CATEGORIES.includes(inflowDescription)) {
                         setInflowDescription(selected);
                       }
+                      if (selected !== 'Staff Loan Repayment') setInflowBorrower('');
                     }}
                     required
                     className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none bg-white"
@@ -998,6 +1084,25 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
+                </div>
+              )}
+
+              {entryKind === 'inflow' && inflowCategory === 'Staff Loan Repayment' && !editingInflowId && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Borrower <span className="text-rose-500">*</span></label>
+                  <select
+                    value={inflowBorrower}
+                    onChange={(e) => setInflowBorrower(e.target.value)}
+                    required
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 bg-white"
+                  >
+                    <option value="">-- Select Borrower --</option>
+                    {borrowerOptions.map(option => <option key={normalizeBorrower(option.name)} value={option.name}>{option.name} — due {formatINR(option.outstanding)}</option>)}
+                  </select>
+                  {inflowBorrower && (
+                    <p className="text-[10px] text-slate-500">Outstanding: <strong>{formatINR(selectedBorrowerBalance)}</strong>. Receipt will be applied to this borrower’s oldest outstanding loan first.</p>
+                  )}
+                  {!borrowerOptions.length && <p className="text-[10px] text-rose-600">There are no loans with an outstanding balance.</p>}
                 </div>
               )}
 
@@ -1043,6 +1148,10 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
               </div>
+
+              {entryKind === 'inflow' && inflowCategory === 'Staff Loan Repayment' && inflowBorrower && inflowAmount > selectedBorrowerBalance && (
+                <p className="text-xs font-semibold text-rose-600">Amount exceeds this borrower’s outstanding balance ({formatINR(selectedBorrowerBalance)}).</p>
+              )}
 
               {entryKind === 'expense' && (
                 <div>
@@ -1166,6 +1275,44 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {linkingInflow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+            <h3 className="text-lg font-bold text-slate-900">Link repayment to loan</h3>
+            <p className="text-xs text-slate-500 mt-1">This will only link the existing receipt. Cash/Bank balances will not change.</p>
+            <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs">
+              <div><strong>Receipt:</strong> {linkingInflow.description}</div>
+              <div><strong>Amount:</strong> {formatINR(linkingInflow.amount)} · {linkingInflow.type || 'Cash'} · {linkingInflow.date || currentStatement.sheet_name}</div>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700 mt-4 mb-1">Borrower <span className="text-rose-500">*</span></label>
+            <select
+              value={linkingBorrower}
+              onChange={e => setLinkingBorrower(e.target.value)}
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 bg-white"
+            >
+              <option value="">-- Select Borrower --</option>
+              {borrowerOptions.map(option => <option key={normalizeBorrower(option.name)} value={option.name}>{option.name} — due {formatINR(option.outstanding)}</option>)}
+            </select>
+            <p className="text-[10px] text-slate-500 mt-2">Amount will be applied to this borrower’s oldest outstanding loan first.</p>
+            <div className="pt-4 flex justify-end space-x-2">
+              <button type="button" onClick={() => { setLinkingInflow(null); setLinkingInflowId(null); }} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl">Cancel</button>
+              <button
+                type="button"
+                disabled={!linkingBorrower || !linkingInflowId || !onLinkLoanRepaymentInflow}
+                onClick={() => {
+                  if (linkingInflowId && onLinkLoanRepaymentInflow?.(currentStatement.sheet_name, linkingInflowId, linkingBorrower)) {
+                    setLinkingInflow(null);
+                    setLinkingInflowId(null);
+                    setLinkingBorrower('');
+                  }
+                }}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl"
+              >Link receipt</button>
+            </div>
           </div>
         </div>
       )}
@@ -1596,7 +1743,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   </label>
                   <select
                     value={loanCycle}
-                    onChange={(e) => setLoanCycle(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setLoanCycle(next);
+                      setLoanDate(prev => (prev >= getFirstOfMonth(next) && prev <= getLastOfMonth(next)) ? prev : getFirstOfMonth(next));
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 bg-slate-50"
                   >
                     {openCycles.map(c => <option key={c} value={c}>{c}</option>)}
@@ -1699,6 +1850,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     <input
                       type="date"
                       value={repaymentDate}
+                      min={getFirstOfMonth(repaymentCycle)}
+                      max={getLastOfMonth(repaymentCycle)}
                       onChange={(e) => setRepaymentDate(e.target.value)}
                       required
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -1749,7 +1902,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     </label>
                     <select
                       value={repaymentCycle}
-                      onChange={(e) => setRepaymentCycle(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setRepaymentCycle(next);
+                        setRepaymentDate(prev => (prev >= getFirstOfMonth(next) && prev <= getLastOfMonth(next)) ? prev : getFirstOfMonth(next));
+                      }}
                       className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 bg-slate-50"
                     >
                       {openCycles.map(c => <option key={c} value={c}>{c}</option>)}

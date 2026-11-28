@@ -8,6 +8,8 @@ import {
   updateExpense,
   deleteExpense,
   addInflow,
+  addLoanRepaymentInflow,
+  linkStaffLoanRepaymentInflow,
   updateInflow,
   deleteInflow,
   addBalanceTransfer,
@@ -136,6 +138,8 @@ export const App: React.FC = () => {
   const handleUpdateExpense = (month: string, id: string, expense: ExpenseItem) => runAction(() => updateExpense(month, id, expense));
   const handleDeleteExpense = (month: string, id: string) => runAction(() => deleteExpense(month, id));
   const handleAddInflow = (month: string, inflow: InflowItem) => runAction(() => addInflow(month, inflow));
+  const handleAddLoanRepaymentInflow = (month: string, inflow: InflowItem, borrower: string) => runAction(() => addLoanRepaymentInflow(month, inflow, borrower));
+  const handleLinkLoanRepaymentInflow = (month: string, inflowId: string, borrower: string) => runAction(() => linkStaffLoanRepaymentInflow(month, inflowId, borrower));
   const handleUpdateInflow = (month: string, id: string, inflow: InflowItem) => runAction(() => updateInflow(month, id, inflow));
   const handleDeleteInflow = (month: string, id: string) => runAction(() => deleteInflow(month, id));
   const handleAddTransfer = (month: string, transfer: Omit<BalanceTransfer, 'id'>) => runAction(() => addBalanceTransfer(month, transfer));
@@ -271,6 +275,8 @@ export const App: React.FC = () => {
             onUpdateExpense={handleUpdateExpense}
             onDeleteExpense={handleDeleteExpense}
             onAddInflow={handleAddInflow}
+            onAddLoanRepaymentInflow={handleAddLoanRepaymentInflow}
+            onLinkLoanRepaymentInflow={handleLinkLoanRepaymentInflow}
             onUpdateInflow={handleUpdateInflow}
             onDeleteInflow={handleDeleteInflow}
             onAddTransfer={handleAddTransfer}

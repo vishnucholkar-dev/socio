@@ -23,24 +23,33 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const currentWater = data.water_statements.find(w => sameCalendarMonth(w.sheet_name, selectedMonth));
   const dynamicMaint = computeDynamicStatementBalances(currentMaint);
 
-  // Current Month Specific Metrics
-  const totalBilled = currentMaint?.flats.reduce((acc, f) => acc + (f.actual || 0), 0) || 0;
+  // Current Month Specific Metrics (including prior arrears)
+  const totalBilled = currentMaint?.flats.reduce((acc, f) => acc + (f.total_payable ?? ((f.actual || 0) + (f.previous_pending || 0))), 0) || 0;
   const totalCollected = currentMaint?.flats.reduce((acc, f) => acc + (f.paid || 0), 0) || 0;
   const totalPending = currentMaint?.flats.reduce((acc, f) => acc + (f.pending || 0), 0) || 0;
   const collectionPercent = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 0;
 
-  // Cumulative Lifetime Intelligence (across all 31+ statements)
-  const lifetimeCollections = data.maintenance_statements.reduce((sum, m) => {
+  // Parse current active cycle year
+  const activeYearMatch = selectedMonth.match(/202[4-6]/);
+  const currentYear = activeYearMatch ? Number(activeYearMatch[0]) : 2026;
+
+  // Current Year Specific Intelligence (e.g. 2026)
+  const currentYearCollections = data.maintenance_statements.reduce((sum, m) => {
+    if (!m.sheet_name.includes(String(currentYear))) return sum;
     return sum + m.flats.reduce((fSum, f) => fSum + (f.paid || 0), 0);
   }, 0);
 
-  const lifetimeExpenses = data.maintenance_statements.reduce((sum, m) => {
+  const currentYearExpenses = data.maintenance_statements.reduce((sum, m) => {
+    if (!m.sheet_name.includes(String(currentYear))) return sum;
     return sum + m.expenses.reduce((eSum, e) => eSum + (e.status !== 'Billed' ? (e.amount || 0) : 0), 0);
   }, 0);
 
-  const lifetimeWaterPumped = data.water_statements.reduce((sum, w) => {
+  const currentYearWaterPumped = data.water_statements.reduce((sum, w) => {
+    if (!w.sheet_name.includes(String(currentYear))) return sum;
     return sum + (w.total_water_consumption_liters || 0);
   }, 0);
+
+  const currentYearMonthsCount = data.maintenance_statements.filter(m => m.sheet_name.includes(String(currentYear))).length;
 
   // Find flats with pending dues for current month
   const pendingFlats = (currentMaint?.flats || [])
@@ -50,12 +59,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const pendingFlatNumbersString = pendingFlats.map(f => f.flat).join(', ');
   const highDueFlats = [...pendingFlats].sort((a, b) => b.pending - a.pending);
 
-  // Parse current active cycle year
-  const activeYearMatch = selectedMonth.match(/202[4-6]/);
-  const initialYear = activeYearMatch ? Number(activeYearMatch[0]) : 2026;
-
   // Dedicated Year Selection State for Admin Financial Trend Chart
-  const [trendYear, setTrendYear] = useState<number>(initialYear);
+  const [trendYear, setTrendYear] = useState<number>(currentYear);
 
   // Strict Calendar Month Mapping (Month 1 to 12)
   const monthOrder = [
@@ -219,31 +224,31 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </div>
       </div>
 
-      {/* Cumulative Lifetime Society Intelligence Grid */}
+      {/* Cumulative Year Society Intelligence Grid */}
       <div className="w-full">
         <div className="flex items-center space-x-1.5 mb-2.5 px-0.5">
           <span className="p-1 rounded-md bg-purple-100 text-purple-700 font-bold text-xs">🏛️</span>
           <h3 className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-700 truncate">
-            Cumulative Lifetime Intelligence ({data.maintenance_statements.length} Months Tracked)
+            {currentYear} Annual Overview ({currentYearMonthsCount} Months Tracked)
           </h3>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5">
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
-            <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider truncate block">Lifetime Collections</span>
-            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-emerald-700 mt-1 font-mono tracking-tight truncate block">{formatINR(lifetimeCollections)}</p>
+            <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider truncate block">{currentYear} Collections</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-emerald-700 mt-1 font-mono tracking-tight truncate block">{formatINR(currentYearCollections)}</p>
             <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Total cleared owner payments</span>
           </div>
 
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
-            <span className="text-[9px] sm:text-[10px] font-bold text-rose-800 uppercase tracking-wider truncate block">Lifetime Outflows</span>
-            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-rose-600 mt-1 font-mono tracking-tight truncate block">{formatINR(lifetimeExpenses)}</p>
+            <span className="text-[9px] sm:text-[10px] font-bold text-rose-800 uppercase tracking-wider truncate block">{currentYear} Outflows</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-rose-600 mt-1 font-mono tracking-tight truncate block">{formatINR(currentYearExpenses)}</p>
             <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Total maintenance spent</span>
           </div>
 
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
-            <span className="text-[9px] sm:text-[10px] font-bold text-blue-800 uppercase tracking-wider truncate block">Lifetime Water Pumped</span>
-            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-blue-900 mt-1 font-mono tracking-tight truncate block">{formatLiters(lifetimeWaterPumped)}</p>
+            <span className="text-[9px] sm:text-[10px] font-bold text-blue-800 uppercase tracking-wider truncate block">{currentYear} Water Pumped</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-blue-900 mt-1 font-mono tracking-tight truncate block">{formatLiters(currentYearWaterPumped)}</p>
             <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">32 flats consumption</span>
           </div>
 
