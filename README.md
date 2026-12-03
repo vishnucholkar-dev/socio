@@ -79,17 +79,19 @@ pnpm test
 
 ---
 
-## 🐳 Containerized Production Stack (Docker)
+## 🐳 Containerized Stack (Docker)
 
-To run the complete production stack (PostgreSQL + FastAPI + Nginx):
+The `web` service runs `server.mjs` (the same server as production) so `/api/data` persistence works, and bind-mounts `./data` for the live ledger:
 
 ```bash
 # 1. Copy sample environment variables
 cp .env.example .env
 
-# 2. Set your POSTGRES_PASSWORD in .env
+# 2. Set your POSTGRES_PASSWORD in .env (only needed for the optional api/db services)
 
-# 3. Build and launch services
-docker compose up --build -d
+# 3. Build and launch the web app
+docker compose up --build -d web
 ```
 The application will be available at `http://localhost:8080`.
+
+To run the optional FastAPI + PostgreSQL services as well, use `docker compose up --build -d`.

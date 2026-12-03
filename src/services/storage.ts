@@ -312,6 +312,19 @@ function persist(data: ApartmentData): void {
   }
 }
 
+function persistLocally(data: ApartmentData): void {
+  const jsonStr = JSON.stringify(data);
+  try {
+    localStorage.setItem(STORAGE_KEY, jsonStr);
+    localStorage.setItem(PRODUCTION_SNAPSHOT_KEY, jsonStr);
+  } catch (err) {
+    console.warn('Could not write localStorage:', err);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('apartment-data-changed', { detail: data }));
+  }
+}
+
 /**
  * Asynchronously checks central server /api/data to sync live data across desktop and mobile devices.
  */
@@ -370,7 +383,9 @@ export function getApartmentData(): ApartmentData {
     extracted_at: freshSeed.extracted_at || now()
   };
   const normalized = normalizeData(initialData);
-  persist(normalized.data);
+  // Never POST the bundled seed: a fresh browser or cleared storage must not overwrite the
+  // authoritative server ledger. The server dataset is adopted by syncServerApartmentData().
+  persistLocally(normalized.data);
   return normalized.data;
 }
 
@@ -516,8 +531,9 @@ function syncExpensesToWater(data: ApartmentData, monthSheet: string): void {
     if (!flat) continue;
     flat.actual = money(waterFlat.actual_amount);
     flat.total_payable = money(flat.actual + (flat.previous_pending || 0));
-    flat.pending = money(Math.max(0, flat.total_payable - flat.paid));
-    flat.status = flat.pending <= 1 ? 'Paid' : (flat.paid > 0 ? 'Partial' : 'Due');
+    // Keep overpayments as a signed advance credit instead of clamping to zero; clamping broke closing reconciliation.
+    flat.pending = money(flat.total_payable - flat.paid);
+    flat.status = flat.pending < -1 ? 'Advance' : (flat.pending <= 1 ? 'Paid' : (flat.paid > 0 ? 'Partial' : 'Due'));
   }
   m.dues_list = m.flats.filter(flat => flat.pending > 1).map(flat => ({ item: `Flat ${flat.flat}`, amount: flat.pending }));
 }
@@ -637,32 +653,96 @@ export function recordFlatPayment(monthSheet: string, flatNumber: number, paidAm
   return data;
 }
 
+function expenseCashOutflow(expense: ExpenseItem): number {
+  return money(Math.max(0, expense.amount - (expense.salary_loan_deduction || 0)));
+}
+
+function payrollRepaymentsForExpense(data: ApartmentData, expenseId: string) {
+  return (data.staff_loans || []).flatMap(loan => (loan.repayments || [])
+    .filter(repayment => repayment.salary_expense_id === expenseId)
+    .map(repayment => ({ loan, repayment })));
+}
+
+function assertPayrollLinksConsistent(expense: ExpenseItem, linked: ReturnType<typeof payrollRepaymentsForExpense>): void {
+  const rawExpected = expense.salary_loan_deduction ?? 0;
+  if (!Number.isFinite(rawExpected) || rawExpected < 0) throw new Error('Salary deduction amount is invalid. Reconcile the salary and loan records before editing.');
+  const expected = money(rawExpected);
+  const actual = money(linked.reduce((sum, item) => sum + item.repayment.amount, 0));
+  if (Math.abs(expected - actual) > 0.01 || linked.some(item => item.repayment.method !== 'salary_deduction')) {
+    throw new Error('Salary deduction and linked loan repayments do not match. Reconcile the salary and loan records before editing.');
+  }
+}
+
+function attachSalaryDeductionAllocations(
+  data: ApartmentData,
+  allocations: Array<{ loan: StaffLoan; amount: number }>,
+  expense: ExpenseItem,
+  month: string
+): void {
+  for (const allocation of allocations) {
+    const repayment: LoanRepayment = {
+      id: makeId('repay'),
+      amount: allocation.amount,
+      date: expense.date || now().split('T')[0],
+      channel: expense.type || 'Cash',
+      method: 'salary_deduction',
+      monthSheet: month,
+      notes: `Salary deduction — ${expense.description}`,
+      salary_expense_id: expense.id
+    };
+    allocation.loan.repayments = allocation.loan.repayments || [];
+    allocation.loan.repayments.push(repayment);
+    allocation.loan.status = loanRemaining(allocation.loan) <= 0.001 ? 'Settled' : 'Active';
+    audit(data, {
+      month,
+      action: 'loan.repayment',
+      record_id: repayment.id,
+      after: { ...repayment, borrower_name: allocation.loan.borrower_name, loan_id: allocation.loan.id, totalRepaid: allocation.loan.repayments.reduce((sum, item) => sum + item.amount, 0), loanBalance: loanRemaining(allocation.loan) }
+    });
+  }
+}
+
+function validateSalaryDeduction(data: ApartmentData, expense: ExpenseItem, month: string) {
+  const rawDeduction = expense.salary_loan_deduction ?? 0;
+  if (!Number.isFinite(rawDeduction) || rawDeduction < 0) throw new Error('Salary loan deduction must be zero or a positive amount.');
+  const deduction = money(rawDeduction);
+  if (deduction <= 0) return { deduction: 0, allocations: [] as Array<{ loan: StaffLoan; amount: number }>, borrower: '' };
+  if (!(expense.category || '').toLowerCase().includes('salary')) throw new Error('A staff-loan deduction can only be recorded on a salary expense.');
+  if ((expense.status || 'Paid') === 'Billed') throw new Error('Record the salary deduction only when the net salary is paid.');
+  if (deduction > money(expense.amount)) throw new Error('The loan deduction cannot be greater than the gross salary.');
+  const borrower = expense.salary_loan_borrower?.trim() || '';
+  const allocations = allocateLoanRepayment(data, borrower, deduction);
+  return { deduction, allocations, borrower: allocations[0].loan.borrower_name };
+}
+
 export function addExpense(monthSheet: string, expense: ExpenseItem): ApartmentData {
   const data = getApartmentData();
   assertCycleOpen(data, monthSheet);
   if (!expense.description.trim() || !Number.isFinite(expense.amount) || expense.amount <= 0) throw new Error('Expense description and a positive amount are required.');
   if (expense.type !== undefined && expense.type !== 'Cash' && expense.type !== 'Bank') throw new Error('Expense channel must be Cash or Bank.');
   assertDateInCycle(expense.date, monthSheet);
+  const salaryRecovery = validateSalaryDeduction(data, expense, monthSheet);
   const m = getMaintenance(data, monthSheet);
   const channel: 'Cash' | 'Bank' = expense.type || 'Cash';
-  const created = {
+  const created: ExpenseItem = {
     ...expense,
     type: channel,
     status: expense.status || 'Paid',
     id: expense.id || makeId('exp'),
     amount: money(expense.amount),
-    date: expense.date || now().split('T')[0]
+    date: expense.date || now().split('T')[0],
+    salary_loan_deduction: salaryRecovery.deduction || undefined,
+    salary_loan_borrower: salaryRecovery.deduction ? salaryRecovery.borrower : undefined
   };
   m.expenses.push(created);
 
-  // If status is 'Paid', deduct from cash/bank balance immediately. If 'Billed', do not disburse funds yet.
+  // Salary expense remains gross; only the net salary actually paid leaves Cash/Bank.
   if (created.status !== 'Billed') {
-    changeBalance(m, created.type || 'Cash', 0, created.amount);
+    changeBalance(m, created.type || 'Cash', 0, expenseCashOutflow(created));
   }
+  if (salaryRecovery.deduction) attachSalaryDeductionAllocations(data, salaryRecovery.allocations, created, monthSheet);
 
-  // Auto-sync tanker / electricity expenses to water billing
   syncExpensesToWater(data, monthSheet);
-
   audit(data, { month: monthSheet, action: 'expense.created', record_id: created.id, after: { ...created } });
   persist(data);
   return data;
@@ -682,29 +762,40 @@ export function updateExpense(month: string, id: string, next: ExpenseItem): Apa
   const index = locateExpense(m, id);
   if (index < 0) throw new Error('Expense was not found; reload the statement and try again.');
   const before = { ...m.expenses[index] };
+  const linkedPayroll = payrollRepaymentsForExpense(data, before.id || id);
+  if (linkedPayroll.some(item => item.repayment.monthSheet !== month)) {
+    throw new Error('This salary deduction is linked to a different month. Reconcile the salary and loan records before editing it.');
+  }
+  assertPayrollLinksConsistent(before, linkedPayroll);
 
-  // Reverse previous deduction only if it was previously Paid
+  // Remove prior payroll allocations first so edits can safely recalculate them.
+  for (const item of linkedPayroll) {
+    item.loan.repayments = (item.loan.repayments || []).filter(repayment => repayment.id !== item.repayment.id);
+    item.loan.status = loanRemaining(item.loan) <= 0.001 ? 'Settled' : 'Active';
+    audit(data, { month, action: 'loan.repayment.deleted', record_id: item.repayment.id, before: { ...item.repayment, loan_id: item.loan.id }, reason: 'Salary expense edited' });
+  }
   if (before.status !== 'Billed') {
-    changeBalance(m, before.type || 'Cash', 0, -before.amount);
+    changeBalance(m, before.type || 'Cash', 0, -expenseCashOutflow(before));
   }
 
+  const salaryRecovery = validateSalaryDeduction(data, next, month);
   const updated: ExpenseItem = {
     ...next,
     id: before.id || makeId('exp'),
     status: next.status || 'Paid',
     amount: money(next.amount),
-    date: next.date || before.date || now().split('T')[0]
+    date: next.date || before.date || now().split('T')[0],
+    salary_loan_deduction: salaryRecovery.deduction || undefined,
+    salary_loan_borrower: salaryRecovery.deduction ? salaryRecovery.borrower : undefined
   };
   m.expenses[index] = updated;
 
-  // Apply new deduction only if currently Paid
   if (updated.status !== 'Billed') {
-    changeBalance(m, updated.type || 'Cash', 0, updated.amount);
+    changeBalance(m, updated.type || 'Cash', 0, expenseCashOutflow(updated));
   }
+  if (salaryRecovery.deduction) attachSalaryDeductionAllocations(data, salaryRecovery.allocations, updated, month);
 
-  // Auto-sync tanker / electricity expenses to water billing
   syncExpensesToWater(data, month);
-
   audit(data, { month, action: 'expense.updated', record_id: updated.id, before, after: { ...updated } });
   persist(data);
   return data;
@@ -717,6 +808,11 @@ export function deleteExpense(month: string, id: string): ApartmentData {
   const index = locateExpense(m, id);
   if (index < 0) throw new Error('Expense was not found; reload the statement and try again.');
   const before = { ...m.expenses[index] };
+  const linkedPayroll = payrollRepaymentsForExpense(data, before.id || id);
+  if (linkedPayroll.some(item => item.repayment.monthSheet !== month)) {
+    throw new Error('This salary deduction is linked to a different month. Reconcile the salary and loan records before deleting it.');
+  }
+  assertPayrollLinksConsistent(before, linkedPayroll);
   const linkedLoanIndex = (data.staff_loans || []).findIndex(loan => loan.expense_id === before.id);
   const linkedLoan = linkedLoanIndex >= 0 ? data.staff_loans![linkedLoanIndex] : undefined;
   if (linkedLoan) {
@@ -728,9 +824,15 @@ export function deleteExpense(month: string, id: string): ApartmentData {
     }
   }
 
-  // Restore balance only if it was Paid
+  for (const item of linkedPayroll) {
+    item.loan.repayments = (item.loan.repayments || []).filter(repayment => repayment.id !== item.repayment.id);
+    item.loan.status = loanRemaining(item.loan) <= 0.001 ? 'Settled' : 'Active';
+    audit(data, { month, action: 'loan.repayment.deleted', record_id: item.repayment.id, before: { ...item.repayment, loan_id: item.loan.id }, reason: 'Salary expense deleted' });
+  }
+
+  // Restore only the net amount that left Cash/Bank when this salary was paid.
   if (before.status !== 'Billed') {
-    changeBalance(m, before.type || 'Cash', 0, -before.amount);
+    changeBalance(m, before.type || 'Cash', 0, -expenseCashOutflow(before));
   }
   m.expenses.splice(index, 1);
 
@@ -801,6 +903,7 @@ function attachRepaymentAllocations(
       amount: allocation.amount,
       date: inflow.date || now().split('T')[0],
       channel: inflow.type || 'Cash',
+      method: (inflow.type || 'Cash') === 'Bank' ? 'bank' : 'cash',
       monthSheet: month,
       notes: inflow.description,
       inflow_id: inflow.id
@@ -1197,7 +1300,7 @@ function validateWaterForClose(data: ApartmentData, month: string): string[] {
   if (matches.length !== 1) return [matches.length ? 'More than one water statement exists for this calendar month.' : 'Water statement is missing.'];
   const water = matches[0];
   const problems: string[] = [];
-  if (water.readings_complete !== true) problems.push('A complete set of water readings has not been explicitly saved for this cycle.');
+  if (water.readings_complete !== true) problems.push(`A complete set of water readings has not been explicitly confirmed for ${month}. Open Water Meter and use “Save All” to confirm the readings.`);
   const byFlat = new Map<number, typeof water.flats[number]>();
   for (const reading of water.flats) {
     if (byFlat.has(reading.flat)) problems.push(`Flat ${reading.flat} has duplicate meter readings.`);
@@ -1292,14 +1395,33 @@ export function closeCycle(month: string, discrepancyReason = ''): ApartmentData
   if ((cashMismatch || bankMismatch) && !discrepancyReason.trim()) {
     throw new Error(`Balance reconciliation needs review. Ledger: Cash ₹${expectedCash.toFixed(2)}, Bank ₹${expectedBank.toFixed(2)}. Recorded: Cash ₹${maintenance.cash_balance.toFixed(2)}, Bank ₹${maintenance.bank_balance.toFixed(2)}. Enter a close note explaining the discrepancy to continue.`);
   }
+  // The transaction ledger is authoritative: reconcile the recorded mirror and roll the real balance
+  // into the next cycle instead of carrying a stale stored figure forward.
+  const recordedCashBefore = maintenance.cash_balance;
+  const recordedBankBefore = maintenance.bank_balance;
+  maintenance.cash_balance = expectedCash;
+  maintenance.bank_balance = expectedBank;
+  maintenance.total_balance = money(expectedCash + expectedBank);
   const before = { ...cycle };
   cycle.status = 'closed';
   cycle.closed_at = now();
   cycle.closed_by = 'Local app admin (client-side role)';
   cycle.close_reason = discrepancyReason.trim() || 'Closed after cycle checklist review.';
-  cycle.closed_cash_balance = maintenance.cash_balance;
-  cycle.closed_bank_balance = maintenance.bank_balance;
-  audit(data, { month, action: 'closed', reason: cycle.close_reason, before: before as unknown as Record<string, unknown>, after: { ...cycle } as unknown as Record<string, unknown> });
+  cycle.closed_cash_balance = expectedCash;
+  cycle.closed_bank_balance = expectedBank;
+  audit(data, {
+    month,
+    action: 'closed',
+    reason: cycle.close_reason,
+    before: before as unknown as Record<string, unknown>,
+    after: {
+      ...cycle,
+      recorded_cash_before_close: recordedCashBefore,
+      recorded_bank_before_close: recordedBankBefore,
+      reconciled_cash_balance: expectedCash,
+      reconciled_bank_balance: expectedBank
+    }
+  });
 
   // Automatically roll forward and open next month
   try {
@@ -1673,6 +1795,35 @@ export function deleteLoanRepayment(loanId: string, repaymentId: string): Apartm
 
   const repayment = loan.repayments[rIndex];
   assertCycleOpen(data, repayment.monthSheet);
+
+  if (repayment.method === 'salary_deduction' || repayment.salary_expense_id) {
+    if (!repayment.salary_expense_id) throw new Error('This salary deduction has no linked salary expense. Reconcile it before reverting.');
+    const linked = payrollRepaymentsForExpense(data, repayment.salary_expense_id);
+    if (!linked.length || linked.some(item => item.repayment.monthSheet !== repayment.monthSheet)) {
+      throw new Error('Linked salary-deduction records do not match the salary cycle. Reconcile them before reverting.');
+    }
+    const m = getMaintenance(data, repayment.monthSheet);
+    const expenseIndex = locateExpense(m, repayment.salary_expense_id);
+    if (expenseIndex < 0) throw new Error('The linked salary expense is missing. Reconcile it before reverting this deduction.');
+    const salaryExpense = m.expenses[expenseIndex];
+    const linkedAmount = money(linked.reduce((sum, item) => sum + item.repayment.amount, 0));
+    assertPayrollLinksConsistent(salaryExpense, linked);
+    if (salaryExpense.status === 'Billed') throw new Error('A billed salary cannot have a settled loan deduction. Reconcile the salary first.');
+
+    // Reverting the setoff removes the deduction and records the gross salary as paid.
+    salaryExpense.salary_loan_deduction = undefined;
+    salaryExpense.salary_loan_borrower = undefined;
+    changeBalance(m, salaryExpense.type || 'Cash', 0, linkedAmount);
+    for (const item of linked) {
+      item.loan.repayments = (item.loan.repayments || []).filter(existing => existing.id !== item.repayment.id);
+      item.loan.status = loanRemaining(item.loan) <= 0.001 ? 'Settled' : 'Active';
+      audit(data, { month: item.repayment.monthSheet, action: 'loan.repayment.deleted', record_id: item.repayment.id, before: { ...item.repayment, loan_id: item.loan.id }, reason: 'Salary deduction reverted' });
+    }
+    audit(data, { month: repayment.monthSheet, action: 'expense.updated', record_id: salaryExpense.id, before: { ...salaryExpense, salary_loan_deduction: linkedAmount }, after: { ...salaryExpense } });
+    persist(data);
+    return data;
+  }
+
   if (!repayment.inflow_id) {
     throw new Error('This repayment has no linked receipt, so it cannot be safely reverted automatically. Reconcile the receipt link first.');
   }

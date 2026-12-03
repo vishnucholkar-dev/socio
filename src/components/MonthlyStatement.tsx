@@ -73,7 +73,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
   });
 
   return (
-    <div className="space-y-6">
+    <div className="monthly-statement-page space-y-6">
       {/* Action Bar */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 no-print">
         <div className="flex items-center space-x-3">
@@ -111,7 +111,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
       </div>
 
       {/* Official Printable Statement Sheet */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
+      <div className="monthly-statement-sheet bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
         {/* Printable Header */}
         <div className="text-center pb-4 border-b-2 border-slate-900">
           <span className="text-[11px] font-extrabold uppercase tracking-widest text-blue-600">
@@ -261,17 +261,22 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {paidExpenses.map((exp, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1.5 text-slate-700 font-medium">{exp.description}</td>
-                      <td className="py-1.5 text-center">
-                        <span className="text-[10px] font-bold text-slate-400">
-                          {exp.type || 'Cash'}
-                        </span>
-                      </td>
-                      <td className="py-1.5 text-right font-mono font-semibold text-slate-900">
-                        {formatINR(exp.amount)}
-                      </td>
-                    </tr>
+                    <React.Fragment key={exp.id || idx}>
+                      <tr>
+                        <td className="py-1.5 text-slate-700 font-medium">{exp.description}</td>
+                        <td className="py-1.5 text-center">
+                          <span className="text-[10px] font-bold text-slate-400">{exp.type || 'Cash'}</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-slate-900">{formatINR(exp.amount)}</td>
+                      </tr>
+                      {(exp.salary_loan_deduction || 0) > 0 && (
+                        <tr className="bg-indigo-50/50">
+                          <td className="py-1 text-indigo-800 text-[10px] pl-3">Loan recovered from {exp.salary_loan_borrower || 'staff'} salary (non-cash)</td>
+                          <td className="py-1 text-center text-[9px] text-indigo-600">Set-off</td>
+                          <td className="py-1 text-right font-mono font-semibold text-indigo-800">−{formatINR(exp.salary_loan_deduction)}</td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   ))}
                   {paidExpenses.length === 0 && (
                     <tr>
@@ -397,7 +402,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                       <div className="p-2 bg-emerald-50/60 rounded-lg space-y-1">
                         {monthRepayments.map((r, i) => (
                           <div key={r.id || i} className="flex justify-between text-[10px] text-emerald-900 font-mono">
-                            <span>{r.date} • {r.channel}{r.notes ? ` (${r.notes})` : ''}</span>
+                            <span>{r.date} • {r.method === 'salary_deduction' || r.salary_expense_id ? 'Salary deduction' : (r.channel || 'Cash')}{r.notes ? ` (${r.notes})` : ''}</span>
                             <span className="font-bold">+{formatINR(r.amount)}</span>
                           </div>
                         ))}

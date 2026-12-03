@@ -18,7 +18,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
   staffLoans = [],
   onClose
 }) => {
-  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('landscape');
 
   const dynamic = computeDynamicStatementBalances(statement);
 
@@ -66,11 +66,14 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
     const iframe = document.createElement('iframe');
     iframe.id = 'monthly-statement-print-iframe';
     iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
+    iframe.style.left = '0';
+    iframe.style.top = '0';
+    iframe.style.width = '100vw';
+    iframe.style.height = '100vh';
     iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    iframe.style.zIndex = '-1';
     document.body.appendChild(iframe);
 
     const doc = iframe.contentWindow?.document;
@@ -85,6 +88,13 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: center; color: #64748b; font-size: 7pt;">${e.type || 'Cash'}</td>
         <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #0f172a; font-family: monospace;">₹${e.amount.toLocaleString('en-IN')}</td>
       </tr>
+      ${(e.salary_loan_deduction || 0) > 0 ? `
+        <tr style="background: #eef2ff;">
+          <td style="padding: 2px 6px 2px 12px; border: 1px solid #e2e8f0; color: #3730a3; font-size: 6.5pt;">Loan recovered from ${e.salary_loan_borrower || 'staff'} salary (non-cash)</td>
+          <td style="padding: 2px 6px; border: 1px solid #e2e8f0; text-align: center; color: #4338ca; font-size: 6.5pt;">Set-off</td>
+          <td style="padding: 2px 6px; border: 1px solid #e2e8f0; text-align: right; color: #3730a3; font-family: monospace;">−₹${e.salary_loan_deduction.toLocaleString('en-IN')}</td>
+        </tr>
+      ` : ''}
     `).join('') : `
       <tr>
         <td colspan="3" style="padding: 6px; text-align: center; color: #94a3b8; font-size: 7pt;">No paid outflows recorded</td>
@@ -238,6 +248,9 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
       </div>
     ` : '';
 
+    const printableWidthMm = orientation === 'landscape' ? 284 : 197;
+    const printableHeightMm = orientation === 'landscape' ? 196 : 283;
+
     const htmlContent = `
       <!DOCTYPE html>
       <html>
@@ -255,12 +268,31 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             padding: 0;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
           }
+          html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+          }
           body {
             background: #fff;
             color: #0f172a;
-            padding: 2px;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
+          }
+          .print-sheet {
+            width: ${printableWidthMm}mm;
+            height: ${printableHeightMm}mm;
+            overflow: hidden;
+            page-break-inside: avoid;
+            break-inside: avoid;
+            page-break-after: avoid;
+            break-after: avoid;
+          }
+          .page-content {
+            width: 100%;
+            padding: 2px;
+            transform-origin: top left;
           }
           .header-box {
             text-align: center;
@@ -402,9 +434,33 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             font-weight: 700;
             color: #0f172a;
           }
+          .page-content .tag { font-size: 8.5pt; }
+          .page-content .title { font-size: 14.5pt; }
+          .page-content .sub { font-size: 8.5pt; }
+          .page-content .b-label { font-size: 8pt; }
+          .page-content .b-val { font-size: 12pt; }
+          .page-content .card-title { font-size: 9pt; }
+          .page-content .card-val { font-size: 9pt; }
+          .page-content table { font-size: 8pt; }
+          .page-content th { font-size: 7.5pt; }
+          .page-content .signatures-grid { font-size: 8pt; }
+          .page-content [style*="font-size: 5.2pt"],
+          .page-content [style*="font-size: 5.4pt"],
+          .page-content [style*="font-size: 5.6pt"],
+          .page-content [style*="font-size: 5.8pt"] { font-size: 7.2pt !important; }
+          .page-content [style*="font-size: 6pt"],
+          .page-content [style*="font-size: 6.5pt"],
+          .page-content [style*="font-size: 6.6pt"],
+          .page-content [style*="font-size: 6.8pt"],
+          .page-content [style*="font-size: 7pt"] { font-size: 8pt !important; }
+          .page-content [style*="font-size: 7.2pt"],
+          .page-content [style*="font-size: 7.5pt"] { font-size: 8.5pt !important; }
+          .page-content [style*="font-size: 8pt"] { font-size: 9pt !important; }
         </style>
       </head>
       <body>
+        <div class="print-sheet">
+          <div class="page-content">
         <!-- Printable Header -->
         <div class="header-box">
           <div class="tag">Monthly Association Financial Statement</div>
@@ -550,6 +606,8 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <div class="sig-line">Approved by (President)</div>
           </div>
         </div>
+          </div>
+        </div>
       </body>
       </html>
     `;
@@ -559,9 +617,23 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
     doc.close();
 
     setTimeout(() => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    }, 250);
+      const printWindow = iframe.contentWindow;
+      const page = doc.querySelector<HTMLElement>('.print-sheet');
+      const content = doc.querySelector<HTMLElement>('.page-content');
+
+      if (page && content) {
+        content.style.transform = 'none';
+        const availableWidth = printableWidthMm * 96 / 25.4;
+        const availableHeight = printableHeightMm * 96 / 25.4;
+        const contentWidth = Math.max(content.scrollWidth, content.getBoundingClientRect().width);
+        const contentHeight = Math.max(content.scrollHeight, content.getBoundingClientRect().height);
+        const fitScale = Math.min(1, availableWidth / contentWidth, availableHeight / contentHeight);
+        content.style.transform = `scale(${fitScale})`;
+      }
+
+      printWindow?.focus();
+      printWindow?.print();
+    }, 300);
   };
 
   return (
@@ -618,7 +690,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
 
       {/* Target Document Preview (Exact 1:1 Mirror of On-Screen Statement) */}
       <div
-        className={`bg-white shadow-2xl p-6 sm:p-8 rounded-3xl w-full border border-slate-200 space-y-6 ${
+        className={`monthly-statement-pdf-preview bg-white shadow-2xl p-6 sm:p-8 rounded-3xl w-full border border-slate-200 space-y-6 ${
           orientation === 'landscape' ? 'max-w-5xl' : 'max-w-4xl'
         }`}
       >
@@ -763,17 +835,20 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {paidExpenses.map((exp, idx) => (
-                    <tr key={idx}>
-                      <td className="py-1.5 text-slate-700 font-medium">{exp.description}</td>
-                      <td className="py-1.5 text-center">
-                        <span className="text-[10px] font-bold text-slate-400">
-                          {exp.type || 'Cash'}
-                        </span>
-                      </td>
-                      <td className="py-1.5 text-right font-mono font-semibold text-slate-900">
-                        {formatINR(exp.amount)}
-                      </td>
-                    </tr>
+                    <React.Fragment key={exp.id || idx}>
+                      <tr>
+                        <td className="py-1.5 text-slate-700 font-medium">{exp.description}</td>
+                        <td className="py-1.5 text-center"><span className="text-[10px] font-bold text-slate-400">{exp.type || 'Cash'}</span></td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-slate-900">{formatINR(exp.amount)}</td>
+                      </tr>
+                      {(exp.salary_loan_deduction || 0) > 0 && (
+                        <tr className="bg-indigo-50/50">
+                          <td className="py-1 text-indigo-800 text-[10px] pl-3">Loan recovered from {exp.salary_loan_borrower || 'staff'} salary (non-cash)</td>
+                          <td className="py-1 text-center text-[9px] text-indigo-600">Set-off</td>
+                          <td className="py-1 text-right font-mono font-semibold text-indigo-800">−{formatINR(exp.salary_loan_deduction)}</td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   ))}
                   {paidExpenses.length === 0 && (
                     <tr>

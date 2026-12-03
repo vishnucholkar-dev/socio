@@ -292,10 +292,12 @@ export function computeDynamicStatementBalances(m: MaintenanceStatement | undefi
     if (exp.status === 'Billed') {
       billedExpenses += exp.amount || 0;
     } else {
+      // Salary expense.amount is gross; payroll loan recovery is non-cash, so only the net salary paid leaves the account.
+      const cashPaid = Math.max(0, (exp.amount || 0) - (exp.salary_loan_deduction || 0));
       if ((exp.type || 'Cash') === 'Cash') {
-        paidCashExpenses += exp.amount || 0;
+        paidCashExpenses += cashPaid;
       } else {
-        paidBankExpenses += exp.amount || 0;
+        paidBankExpenses += cashPaid;
       }
     }
   }

@@ -1,0 +1,24 @@
+FROM node:22-alpine AS build
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+RUN pnpm install --no-frozen-lockfile
+COPY . .
+# Ensure apartment_seed.json exists in clean container clones
+RUN node -e "if (!require('node:fs').existsSync('./src/data/apartment_seed.json')) require('node:fs').copyFileSync('./src/data/apartment_seed.template.json', './src/data/apartment_seed.json')"
+RUN pnpm build
+# Mirror the static assets the nginx image exposed: index.html at the root plus /dist/bundle.esm.js
+RUN cp index.html dist/
+RUN mkdir -p dist/dist && cp dist/bundle.esm.js dist/dist/bundle.esm.js
+
+FROM node:22-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8080
+COPY --from=build /app/server.mjs /app/index.html ./
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/src/data ./src/data
+RUN mkdir -p /app/data
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
+CMD ["node", "server.mjs"]

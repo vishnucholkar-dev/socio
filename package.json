@@ -9,7 +9,7 @@
     "bundle": "node --experimental-strip-types scripts/build.mjs",
     "setup:seed": "node -e \"if (!require('node:fs').existsSync('./src/data/apartment_seed.json')) require('node:fs').copyFileSync('./src/data/apartment_seed.template.json', './src/data/apartment_seed.json')\"",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --loader ./tests/loader.mjs ./tests/cycles_and_storage.test.mjs",
+    "test": "node --loader ./tests/loader.mjs ./tests/cycles_and_storage.test.mjs && node --loader ./tests/loader.mjs ./tests/backup_history.test.mjs",
     "dev:stack": "docker compose up --build"
   },
   "dependencies": {

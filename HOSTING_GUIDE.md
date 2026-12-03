@@ -59,9 +59,9 @@ If you want the committee members, watchman, and residents to access the app fro
 
 ---
 
-### Option 3: Containerized Production (Docker Compose + PostgreSQL)
+### Option 3: Containerized Production (Docker Compose)
 
-For an enterprise-grade dedicated server (e.g., Ubuntu VPS, DigitalOcean droplet, AWS EC2, or Synology NAS):
+The `web` container runs the same `server.mjs` used in production, so the app persists its ledger through `/api/data` exactly like a bare-metal install.
 
 1. **Configure Environment**:
    ```bash
@@ -78,18 +78,25 @@ For an enterprise-grade dedicated server (e.g., Ubuntu VPS, DigitalOcean droplet
 
 2. **Launch Services**:
    ```bash
-   docker compose up --build -d
+   docker compose up --build -d web
    ```
    This starts:
-   - **PostgreSQL 18** database container on an isolated Docker network.
-   - **FastAPI** backend with automated schema initialization.
-   - **Nginx** serving the frontend web app on port **8080**.
+   - **Node 22 web container** built from `Dockerfile.web`, serving the bundle and the `/api/data` persistence API on port **8080**.
+   - **Ledger volume**: `./data` is bind-mounted to `/app/data`, so `apartment_live.json` and its backups live on the host, never inside the image.
+
+   The optional FastAPI + PostgreSQL stack is still available if you need it:
+   ```bash
+   docker compose up --build -d          # web + db + api
+   ```
 
 3. **Verify Health**:
    ```bash
    docker compose ps
+   curl -s http://127.0.0.1:8080/api/data | head -c 80
    ```
    Visit `http://<your-server-ip>:8080`.
+
+   > The bundled demo seed is never pushed to `/api/data`: opening the app with empty browser storage loads the seed locally and then adopts the server's dataset.
 
 ---
 

@@ -65,6 +65,10 @@ export interface ExpenseItem {
   date?: string;
   status?: 'Paid' | 'Billed';
   paid_date?: string;
+  /** Optional loan amount withheld from gross salary; net cash outflow is amount minus this value. */
+  salary_loan_deduction?: number;
+  /** Borrower whose outstanding loan is reduced by the salary deduction. */
+  salary_loan_borrower?: string;
 }
 
 export interface InflowItem {
@@ -82,10 +86,13 @@ export interface LoanRepayment {
   id: string;
   amount: number;
   date: string; // YYYY-MM-DD
-  channel: 'Cash' | 'Bank';
+  /** Account channel for a receipt, or the salary payout channel for a payroll deduction. */
+  channel?: 'Cash' | 'Bank';
+  method?: 'cash' | 'bank' | 'salary_deduction';
   monthSheet: string; // Target billing cycle, e.g. "October 2026"
   notes?: string;
-  inflow_id?: string; // Linked statement inflow
+  inflow_id?: string; // Linked statement inflow for actual Cash/Bank receipts
+  salary_expense_id?: string; // Linked gross salary expense for non-cash deductions
 }
 
 export interface StaffLoan {

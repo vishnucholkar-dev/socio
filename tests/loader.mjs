@@ -1,6 +1,7 @@
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 
 export async function resolve(specifier, context, nextResolve) {
   try {
@@ -29,6 +30,19 @@ export async function load(url, context, nextLoad) {
       shortCircuit: true,
       source: `export default ${raw};`
     };
+  }
+  if (url.endsWith('.ts') || url.endsWith('.tsx')) {
+    const filePath = fileURLToPath(url);
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const result = ts.transpileModule(raw, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2020,
+        jsx: ts.JsxEmit.ReactJSX
+      },
+      fileName: filePath
+    });
+    return { format: 'module', shortCircuit: true, source: result.outputText };
   }
   return nextLoad(url, context);
 }

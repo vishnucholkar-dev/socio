@@ -27,13 +27,15 @@ export function exportAnnualExcelClient(data: ApartmentData, targetYear: number)
 
   // Build Sheet 1: Expenses & Inflows
   const s1Rows: string[] = [];
-  s1Rows.push('Month Cycle\tEntry Type\tCategory\tDescription\tChannel\tStatus\tAmount (INR)\tTransaction Date');
+  s1Rows.push('Month Cycle\tEntry Type\tCategory\tDescription\tChannel\tStatus\tAmount (INR)\tTransaction Date\tSalary Loan Borrower\tSalary Loan Recovery (Non-cash)\tNet Cash Paid (INR)');
   for (const m of maintList) {
     for (const inf of m.inflows || []) {
-      s1Rows.push(`${m.sheet_name}\tINFLOW\t${inf.category || 'Inflow'}\t${inf.description}\t${inf.type || 'Cash'}\tReceived\t${inf.amount}\t${inf.date || ''}`);
+      s1Rows.push(`${m.sheet_name}\tINFLOW\t${inf.category || 'Inflow'}\t${inf.description}\t${inf.type || 'Cash'}\tReceived\t${inf.amount}\t${inf.date || ''}\t\t\t`);
     }
     for (const exp of m.expenses || []) {
-      s1Rows.push(`${m.sheet_name}\tEXPENSE\t${exp.category || 'Expense'}\t${exp.description}\t${exp.type || 'Cash'}\t${exp.status || 'Paid'}\t${exp.amount}\t${exp.date || ''}`);
+      const deduction = exp.salary_loan_deduction || 0;
+      const netCashPaid = exp.status === 'Billed' ? '' : Math.max(0, exp.amount - deduction);
+      s1Rows.push(`${m.sheet_name}\tEXPENSE\t${exp.category || 'Expense'}\t${exp.description}\t${exp.type || 'Cash'}\t${exp.status || 'Paid'}\t${exp.amount}\t${exp.date || ''}\t${exp.salary_loan_borrower || ''}\t${deduction || ''}\t${netCashPaid}`);
     }
   }
 
@@ -67,7 +69,7 @@ export function exportAnnualExcelClient(data: ApartmentData, targetYear: number)
 
   // Build Sheet 3: Monthly Financial Summaries
   const s3Rows: string[] = [];
-  s3Rows.push('Month Cycle\tOpening Cash\tOpening Bank\tTotal Billed\tTotal Collections\tOther Inflows\tPaid Outflows\tClosing Cash\tClosing Bank\tTotal Liquid Funds');
+  s3Rows.push('Month Cycle\tOpening Cash\tOpening Bank\tTotal Billed\tTotal Collections\tOther Inflows\tNet Cash Outflows\tClosing Cash\tClosing Bank\tTotal Liquid Funds');
   for (const m of maintList) {
     const dyn = computeDynamicStatementBalances(m);
     const billed = (m.flats || []).reduce((s, f) => s + (f.actual || 0), 0);

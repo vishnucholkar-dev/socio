@@ -125,6 +125,9 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   const [expenseType, setExpenseType] = useState<'Cash' | 'Bank'>('Cash');
   const [entryKind, setEntryKind] = useState<'expense' | 'inflow' | 'transfer'>('expense');
   const [expenseStatus, setExpenseStatus] = useState<'Paid' | 'Billed'>('Paid');
+  const [salaryRecoveryEnabled, setSalaryRecoveryEnabled] = useState(false);
+  const [salaryLoanBorrower, setSalaryLoanBorrower] = useState('');
+  const [salaryLoanDeduction, setSalaryLoanDeduction] = useState<number>(0);
   const [editingExpense, setEditingExpense] = useState<ExpenseItem | null>(null);
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [inflowDescription, setInflowDescription] = useState('');
@@ -190,6 +193,21 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
       .reduce((sum, loan) => sum + Math.max(0, loan.principal_amount - (loan.repayments || []).reduce((total, repayment) => total + repayment.amount, 0)), 0)
   }));
   const selectedBorrowerBalance = borrowerOptions.find(option => normalizeBorrower(option.name) === normalizeBorrower(inflowBorrower))?.outstanding || 0;
+  const salaryBorrowerNames = Array.from(new Map(staffLoans.map(loan => [normalizeBorrower(loan.borrower_name), loan.borrower_name.trim()])).values());
+  const salaryBorrowerOptions = salaryBorrowerNames.map(name => {
+    const borrowerKey = normalizeBorrower(name);
+    const outstanding = staffLoans
+      .filter(loan => normalizeBorrower(loan.borrower_name) === borrowerKey)
+      .reduce((sum, loan) => {
+        const repaid = (loan.repayments || []).reduce((total, repayment) => total + repayment.amount, 0);
+        const beingEdited = editingExpense?.id
+          ? (loan.repayments || []).filter(repayment => repayment.salary_expense_id === editingExpense.id).reduce((total, repayment) => total + repayment.amount, 0)
+          : 0;
+        return sum + Math.max(0, loan.principal_amount - repaid + beingEdited);
+      }, 0);
+    return { name, outstanding };
+  }).filter(option => option.outstanding > 0);
+  const selectedSalaryBorrowerBalance = salaryBorrowerOptions.find(option => normalizeBorrower(option.name) === normalizeBorrower(salaryLoanBorrower))?.outstanding || 0;
   const inflowIsLinkedToLoan = (inflow: InflowItem) => Boolean(inflow.id && staffLoans.some(loan => (loan.repayments || []).some(repayment => repayment.inflow_id === inflow.id)));
   const loanAllocationsForInflow = (inflow: InflowItem) => inflow.id
     ? staffLoans.flatMap(loan => (loan.repayments || [])
@@ -202,7 +220,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     ? staffLoans.flatMap(loan => (loan.repayments || [])
       .filter(item => item.inflow_id === repayment.inflow_id)
       .map(item => ({ loan, repayment: item })))
-    : [];
+    : repayment.salary_expense_id
+      ? staffLoans.flatMap(loan => (loan.repayments || [])
+        .filter(item => item.salary_expense_id === repayment.salary_expense_id)
+        .map(item => ({ loan, repayment: item })))
+      : [];
 
   // Filter expenses
   const filteredExpenses = currentStatement.expenses.filter(e => {
@@ -214,9 +236,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
 
   const paidExpenses = currentStatement.expenses.filter(e => e.status !== 'Billed');
   const billedExpenses = currentStatement.expenses.filter(e => e.status === 'Billed');
-  const totalPaidExpenseAmount = paidExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
+  const totalPaidExpenseAmount = dynamicBalances.totalPaidExpenses;
   const totalBilledExpenseAmount = billedExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
-  const totalExpenseAmount = currentStatement.expenses.reduce((acc, e) => acc + (e.amount || 0), 0);
 
   // Category aggregations
   const categoryTotals: { [key: string]: number } = {};
@@ -253,6 +274,9 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     setInflowBorrower('');
     setExpenseType('Cash');
     setExpenseStatus('Paid');
+    setSalaryRecoveryEnabled(false);
+    setSalaryLoanBorrower('');
+    setSalaryLoanDeduction(0);
     setInflowDescription('');
     setInflowAmount(0);
     setInflowType('Cash');
@@ -276,6 +300,9 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
     setCategory(expense.category || 'Miscellaneous');
     setExpenseType(expense.type || 'Cash');
     setExpenseStatus(expense.status || 'Paid');
+    setSalaryRecoveryEnabled((expense.salary_loan_deduction || 0) > 0);
+    setSalaryLoanBorrower(expense.salary_loan_borrower || '');
+    setSalaryLoanDeduction(expense.salary_loan_deduction || 0);
     setShowAddModal(true);
   };
 
@@ -328,6 +355,27 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         return;
       }
       if (!desc.trim() || !Number.isFinite(amt) || amt <= 0) return;
+      const deduction = salaryRecoveryEnabled ? salaryLoanDeduction : 0;
+      if (salaryRecoveryEnabled && !category.toLowerCase().includes('salary')) {
+        alert('Loan recovery from salary is available only for salary expenses.');
+        return;
+      }
+      if (salaryRecoveryEnabled && expenseStatus !== 'Paid') {
+        alert('Record salary loan recovery when the net salary is paid.');
+        return;
+      }
+      if (salaryRecoveryEnabled && !salaryLoanBorrower) {
+        alert('Please select the borrower whose loan is being recovered from salary.');
+        return;
+      }
+      if (deduction > amt) {
+        alert('The loan deduction cannot be greater than the gross salary.');
+        return;
+      }
+      if (deduction > selectedSalaryBorrowerBalance) {
+        alert(`The deduction exceeds this borrower’s outstanding loan balance (${formatINR(selectedSalaryBorrowerBalance)}).`);
+        return;
+      }
       const next: ExpenseItem = {
         ...(editingExpense || {}),
         description: desc.trim(),
@@ -335,7 +383,9 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         category,
         type: expenseType,
         status: expenseStatus,
-        date: entryDate
+        date: entryDate,
+        salary_loan_deduction: deduction || undefined,
+        salary_loan_borrower: deduction ? salaryLoanBorrower : undefined
       };
       saved = editingExpenseId ? onUpdateExpense(saveMonth, editingExpenseId, next) : onAddExpense(saveMonth, next);
     } else if (entryKind === 'inflow') {
@@ -734,7 +784,8 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right font-black font-mono text-slate-900 text-sm">
-                        {formatINR(exp.amount)}
+                        <div>{formatINR(exp.amount)}</div>
+                        {(exp.salary_loan_deduction || 0) > 0 && <div className="mt-1 text-[9px] font-semibold leading-tight text-indigo-700">{exp.salary_loan_borrower || 'Staff'}: loan recovered {formatINR(exp.salary_loan_deduction)} • Net paid {formatINR(exp.amount - (exp.salary_loan_deduction || 0))}</div>}
                       </td>
                       {canEdit && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -756,7 +807,9 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                             const linkedLoan = staffLoans.find(loan => loan.expense_id === exp.id);
                             const confirmation = linkedLoan
                               ? `Delete this loan disbursement expense and the linked loan for ${linkedLoan.borrower_name}? Repayment history must be reverted first.`
-                              : `Delete expense “${exp.description}”?`;
+                              : (exp.salary_loan_deduction || 0) > 0
+                                ? `Delete salary expense “${exp.description}” and reverse its ${formatINR(exp.salary_loan_deduction)} loan deduction? The loan balance and Cash/Bank payout will be recalculated.`
+                                : `Delete expense “${exp.description}”?`;
                             if (window.confirm(confirmation)) {
                               onDeleteExpense(currentStatement.sheet_name, exp.id || `legacy-exp-${currentStatement.expenses.indexOf(exp)}`);
                             }
@@ -968,15 +1021,19 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                             const shares = repaymentSharesFor(r);
                             const shareTotal = shares.reduce((sum, item) => sum + item.repayment.amount, 0);
                             const isSplit = shares.length > 1;
-                            const revertWarning = isSplit
-                              ? `This receipt of ${formatINR(shareTotal)} on ${r.date} was split across ${shares.length} loans (${shares.map(item => `${item.loan.borrower_name}: ${formatINR(item.repayment.amount)}`).join(', ')}).\n\nReverting it will reverse the whole receipt, remove all ${shares.length} loan allocations, and remove ${formatINR(shareTotal)} from the ${r.channel} balance.`
-                              : `Revert repayment of ${formatINR(r.amount)} on ${r.date}? This removes it from the ${r.channel} balance.`;
+                            const salaryDeduction = r.method === 'salary_deduction' || Boolean(r.salary_expense_id);
+                            const repaymentChannel = r.channel || 'Cash';
+                            const revertWarning = salaryDeduction
+                              ? `Revert the ${formatINR(shareTotal || r.amount)} salary deduction on ${r.date}? This will remove the loan repayment and increase the recorded salary payout by ${formatINR(shareTotal || r.amount)} in ${repaymentChannel}.`
+                              : isSplit
+                                ? `This receipt of ${formatINR(shareTotal)} on ${r.date} was split across ${shares.length} loans (${shares.map(item => `${item.loan.borrower_name}: ${formatINR(item.repayment.amount)}`).join(', ')}).\n\nReverting it will reverse the whole receipt, remove all ${shares.length} loan allocations, and remove ${formatINR(shareTotal)} from the ${repaymentChannel} balance.`
+                                : `Revert repayment of ${formatINR(r.amount)} on ${r.date}? This removes it from the ${repaymentChannel} balance.`;
                             return (
                             <div key={r.id} className="flex items-center justify-between p-1.5 bg-white rounded-lg border border-slate-100 text-[11px]">
                               <div>
                                 <span className="font-bold text-slate-800">{r.date}</span>
-                                <span className="text-[10px] text-slate-400 ml-1.5">via {r.channel} ({r.monthSheet})</span>
-                                {isSplit && <span className="ml-1.5 text-[10px] font-bold text-violet-700" title="This repayment shares one receipt with other loan records">split receipt</span>}
+                                <span className="text-[10px] text-slate-400 ml-1.5">via {salaryDeduction ? 'Salary deduction' : repaymentChannel} ({r.monthSheet})</span>
+                                {isSplit && <span className="ml-1.5 text-[10px] font-bold text-violet-700" title={salaryDeduction ? 'This salary deduction is allocated across several loans' : 'This repayment shares one receipt with other loan records'}>{salaryDeduction ? 'split recovery' : 'split receipt'}</span>}
                                 {r.notes && <span className="text-[10px] text-slate-500 italic block">{r.notes}</span>}
                               </div>
                               <div className="flex items-center space-x-2">
@@ -1044,6 +1101,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     onChange={(e) => {
                       const selected = e.target.value;
                       setCategory(selected);
+                      if (!selected.toLowerCase().includes('salary')) {
+                        setSalaryRecoveryEnabled(false);
+                        setSalaryLoanBorrower('');
+                        setSalaryLoanDeduction(0);
+                      }
                       // Auto-populate description if empty or previous category
                       if (!desc || PRESET_EXPENSE_CATEGORIES.includes(desc)) {
                         setDesc(selected);
@@ -1137,7 +1199,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Amount (₹)</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">{entryKind === 'expense' && category.toLowerCase().includes('salary') ? 'Gross Salary (₹)' : 'Amount (₹)'}</label>
                 <input
                   type="number"
                   step="any"
@@ -1148,6 +1210,64 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
               </div>
+
+              {entryKind === 'expense' && category.toLowerCase().includes('salary') && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-3">
+                  <label className="flex items-start gap-2 text-xs font-semibold text-indigo-950">
+                    <input
+                      type="checkbox"
+                      checked={salaryRecoveryEnabled}
+                      disabled={expenseStatus === 'Billed'}
+                      onChange={(e) => {
+                        setSalaryRecoveryEnabled(e.target.checked);
+                        if (!e.target.checked) {
+                          setSalaryLoanBorrower('');
+                          setSalaryLoanDeduction(0);
+                        }
+                      }}
+                      className="mt-0.5"
+                    />
+                    <span>Recover part of this salary against a staff loan</span>
+                  </label>
+                  {salaryRecoveryEnabled && (
+                    <>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wide text-indigo-900 mb-1">Borrower</label>
+                        <select
+                          value={salaryLoanBorrower}
+                          onChange={(e) => setSalaryLoanBorrower(e.target.value)}
+                          required
+                          className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-xs font-bold bg-white"
+                        >
+                          <option value="">-- Select Borrower --</option>
+                          {salaryBorrowerOptions.map(option => <option key={normalizeBorrower(option.name)} value={option.name}>{option.name} — due {formatINR(option.outstanding)}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wide text-indigo-900 mb-1">Loan Deduction (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={salaryLoanDeduction || ''}
+                          onChange={(e) => setSalaryLoanDeduction(Number(e.target.value))}
+                          required
+                          className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-bold bg-white"
+                        />
+                        {salaryLoanBorrower && <p className="mt-1 text-[10px] text-indigo-800">Outstanding loan: {formatINR(selectedSalaryBorrowerBalance)}</p>}
+                      </div>
+                      <div className="rounded-lg bg-white/80 border border-indigo-100 p-2 text-[11px] text-slate-700">
+                        <div className="flex justify-between"><span>Gross salary</span><strong>{formatINR(amt)}</strong></div>
+                        <div className="flex justify-between"><span>Loan recovered (not Cash/Bank received)</span><strong>−{formatINR(salaryLoanDeduction)}</strong></div>
+                        <div className="flex justify-between border-t border-indigo-100 mt-1 pt-1 text-indigo-950"><span>Net salary paid via {expenseType}</span><strong>{formatINR(Math.max(0, amt - salaryLoanDeduction))}</strong></div>
+                      </div>
+                      {!salaryBorrowerOptions.length && <p className="text-[10px] text-rose-700">No outstanding staff loans are available for recovery.</p>}
+                      {(salaryLoanDeduction > amt || salaryLoanDeduction > selectedSalaryBorrowerBalance) && <p className="text-[10px] font-semibold text-rose-700">Deduction must not exceed gross salary or the borrower’s outstanding loan.</p>}
+                    </>
+                  )}
+                  {expenseStatus === 'Billed' && <p className="text-[10px] text-amber-800">Salary loan recovery can be recorded only when salary is paid.</p>}
+                </div>
+              )}
 
               {entryKind === 'inflow' && inflowCategory === 'Staff Loan Repayment' && inflowBorrower && inflowAmount > selectedBorrowerBalance && (
                 <p className="text-xs font-semibold text-rose-600">Amount exceeds this borrower’s outstanding balance ({formatINR(selectedBorrowerBalance)}).</p>
@@ -1170,7 +1290,12 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setExpenseStatus('Billed')}
+                      onClick={() => {
+                        setExpenseStatus('Billed');
+                        setSalaryRecoveryEnabled(false);
+                        setSalaryLoanBorrower('');
+                        setSalaryLoanDeduction(0);
+                      }}
                       className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all ${
                         expenseStatus === 'Billed'
                           ? 'border-amber-600 bg-amber-50 text-amber-800 shadow-2xs'
@@ -1801,7 +1926,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl font-bold">📥</span>
                   <div>
                     <h3 className="text-base font-bold text-slate-900">Record Loan Repayment</h3>
-                    <p className="text-xs text-slate-500">Ad-hoc staff loan recovery into society funds</p>
+                    <p className="text-xs text-slate-500">Use for money actually received. Record salary deductions on the salary expense instead.</p>
                   </div>
                 </div>
                 <button

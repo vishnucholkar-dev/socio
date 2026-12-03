@@ -7,6 +7,8 @@ dist
 !.env.example
 exports/private
 exports/csv
+# Live ledger and backups are bind-mounted at runtime, never baked into image layers
+data
 
 backend/.venv
 __pycache__

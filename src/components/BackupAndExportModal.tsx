@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ApartmentData } from '../types/apartment';
 import { exportApartmentDataBackup, importApartmentDataBackup } from '../services/storage';
 import { exportAnnualExcelClient } from '../services/excelExport';
+import {
+  getBackupExportFileName,
+  listRecentBackupExports,
+  saveBackupExport
+} from '../services/backupHistory';
+import type { BackupHistoryEntry } from '../services/backupHistory';
 
 interface BackupAndExportModalProps {
   isOpen: boolean;
@@ -18,20 +24,86 @@ export const BackupAndExportModal: React.FC<BackupAndExportModalProps> = ({
 }) => {
   const [selectedYear, setSelectedYear] = useState<number>(2026);
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [recentExports, setRecentExports] = useState<BackupHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyMessage, setHistoryMessage] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    listRecentBackupExports()
+      .then(entries => {
+        if (active) setRecentExports(entries);
+      })
+      .catch(error => {
+        if (active) {
+          setRecentExports([]);
+          setHistoryError(error instanceof Error ? error.message : 'Could not load recent JSON backups.');
+        }
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => { active = false; };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const handleJsonExport = () => {
-    const jsonStr = exportApartmentDataBackup();
-    const blob = new Blob([jsonStr], { type: 'application/json' });
+  const triggerJsonDownload = (json: string, fileName: string) => {
+    const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rockcliff-society-backup-${new Date().toISOString().split('T')[0]}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleJsonExport = async () => {
+    const createdAt = new Date();
+    const fileName = getBackupExportFileName(createdAt);
+    const jsonStr = exportApartmentDataBackup();
+    setIsExporting(true);
+    setHistoryError(null);
+    setHistoryMessage(null);
+
+    // Start saving history and download synchronously while the browser click gesture is active.
+    const historySave = saveBackupExport(jsonStr, fileName, createdAt);
+    triggerJsonDownload(jsonStr, fileName);
+
+    try {
+      await historySave;
+      setRecentExports(await listRecentBackupExports());
+      setHistoryMessage('Backup downloaded and saved to recent exports.');
+    } catch (error) {
+      setHistoryError(error instanceof Error
+        ? `Backup downloaded, but could not be saved to recent exports: ${error.message}`
+        : 'Backup downloaded, but could not be saved to recent exports.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleRestoreExport = (entry: BackupHistoryEntry) => {
+    const createdAt = new Date(entry.createdAt).toLocaleString();
+    if (!window.confirm(`Restore the backup from ${createdAt}? This will replace the current apartment data.`)) return;
+    try {
+      const updated = importApartmentDataBackup(entry.json);
+      onDataImported(updated);
+      setImportStatus('Backup restored successfully! All data updated.');
+      window.setTimeout(() => {
+        setImportStatus(null);
+        onClose();
+      }, 1500);
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Restore failed.');
+    }
   };
 
   const handleExcelExport = () => {
@@ -117,10 +189,11 @@ export const BackupAndExportModal: React.FC<BackupAndExportModalProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={handleJsonExport}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-xs"
+                onClick={() => { void handleJsonExport(); }}
+                disabled={isExporting}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-bold rounded-xl transition-all shadow-xs"
               >
-                ⬇️ Export Backup (JSON)
+                {isExporting ? 'Saving backup…' : '⬇️ Export Backup (JSON)'}
               </button>
 
               <label className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition-all cursor-pointer border border-blue-200 shadow-xs">
@@ -130,37 +203,91 @@ export const BackupAndExportModal: React.FC<BackupAndExportModalProps> = ({
                   accept=".json,application/json"
                   className="hidden"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
+                    const input = e.currentTarget;
+                    const file = input.files?.[0];
                     if (!file) return;
+                    if (!window.confirm(`Import “${file.name}” and replace the current apartment data?`)) {
+                      input.value = '';
+                      return;
+                    }
+                    input.value = '';
+                    setImportStatus(null);
                     const reader = new FileReader();
                     reader.onload = (event) => {
                       const content = event.target?.result as string;
-                      if (content) {
-                        try {
-                          const updated = importApartmentDataBackup(content);
-                          onDataImported(updated);
-                          setImportStatus('Backup restored successfully! All data updated.');
-                          setTimeout(() => {
-                            setImportStatus(null);
-                            onClose();
-                          }, 1500);
-                        } catch (err) {
-                          setImportStatus(err instanceof Error ? err.message : 'Import failed.');
-                        }
+                      if (!content) {
+                        setImportStatus('The selected backup file is empty.');
+                        return;
+                      }
+                      try {
+                        const updated = importApartmentDataBackup(content);
+                        onDataImported(updated);
+                        setImportStatus('Backup restored successfully! All data updated.');
+                        window.setTimeout(() => {
+                          setImportStatus(null);
+                          onClose();
+                        }, 1500);
+                      } catch (err) {
+                        setImportStatus(err instanceof Error ? err.message : 'Import failed.');
                       }
                     };
+                    reader.onerror = () => setImportStatus('Could not read the selected backup file.');
                     reader.readAsText(file);
                   }}
                 />
               </label>
 
               {importStatus && (
-                <span className={`text-xs font-bold px-3 py-1 rounded-lg ${
+                <span role="status" className={`text-xs font-bold px-3 py-1 rounded-lg ${
                   importStatus.includes('successfully') ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'
                 }`}>
                   {importStatus}
                 </span>
               )}
+            </div>
+
+            <div className="mt-4 border-t border-slate-200 pt-4">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">Recent JSON Exports (last 5)</h4>
+                {historyLoading && <span className="text-[11px] text-slate-500">Loading…</span>}
+              </div>
+
+              {historyError && <p role="alert" className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-800">{historyError}</p>}
+              {historyMessage && <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{historyMessage}</p>}
+
+              {!historyLoading && !historyError && recentExports.length === 0 && (
+                <p className="text-xs text-slate-500">No JSON exports in this browser yet. Export a backup to start your history.</p>
+              )}
+
+              {recentExports.length > 0 && (
+                <ul className="space-y-2">
+                  {recentExports.map(entry => (
+                    <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-800">{new Date(entry.createdAt).toLocaleString()}</p>
+                        <p className="max-w-full break-all text-[11px] text-slate-500">{entry.fileName}</p>
+                      </div>
+                      <div className="flex shrink-0 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => triggerJsonDownload(entry.json, entry.fileName)}
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          Download
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreExport(entry)}
+                          className="rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-800"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="mt-3 text-[10px] text-slate-500">Recent history is saved only in this browser. Keep downloaded files for a separate copy.</p>
             </div>
           </div>
         </div>

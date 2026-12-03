@@ -256,6 +256,12 @@ runTest('Corrupt localStorage throws error without overwriting storage with seed
   assert.strictEqual(store.get('rockcliff_apartment_data_v10'), '{ invalid json syntax !!!');
 });
 
+runTest('Invalid JSON backup import preserves current apartment data', () => {
+  const before = storage.exportApartmentDataBackup();
+  assert.throws(() => storage.importApartmentDataBackup('{"maintenance_statements":[]}'), /invalid shape/i);
+  assert.strictEqual(storage.exportApartmentDataBackup(), before, 'A rejected import must not replace the current dataset');
+});
+
 // 8. DUPLICATE STATEMENT REJECTION
 runTest('Duplicate statement months throw error without corrupting existing data', () => {
   const initial = storage.getApartmentData();
@@ -843,7 +849,131 @@ runTest('Generic staff loan receipts allocate oldest-first, link existing receip
   assert.strictEqual(afterRevert.cash_balance - beforeCash, -5000, 'Ordinary loan disbursals remain reflected in account balances');
 });
 
-// 21. FLAT OVERPAYMENT & SIGNED ADVANCE (+/-) ROLLOVER DEDUCTION
+// 21. PAYROLL SALARY DEDUCTIONS AS NON-CASH STAFF LOAN RECOVERIES
+runTest('Gross salary with a payroll loan deduction reduces only the net Cash/Bank payout and loan balance', () => {
+  const initial = storage.getApartmentData();
+  const initialCash = computeDynamicStatementBalances(initial.maintenance_statements.find(s => s.sheet_name === 'October 2026')).closingCash;
+  const withLoan = storage.addStaffLoan({
+    borrower_name: 'Payroll Test Staff', designation: 'Staff', principal_amount: 5000,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-05', disbursed_month_sheet: 'October 2026', notes: ''
+  });
+  const loan = withLoan.staff_loans.find(item => item.borrower_name === 'Payroll Test Staff');
+  const afterLoan = withLoan.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const beforeSalary = computeDynamicStatementBalances(afterLoan);
+  const withSalary = storage.addExpense('October 2026', {
+    description: 'October salary - Payroll Test Staff', amount: 15000,
+    category: 'Staff Salary', type: 'Bank', status: 'Paid', date: '2026-10-25',
+    salary_loan_deduction: 2000, salary_loan_borrower: 'Payroll Test Staff'
+  });
+  const statement = withSalary.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const afterSalary = computeDynamicStatementBalances(statement);
+  const savedExpense = statement.expenses.find(item => item.description === 'October salary - Payroll Test Staff');
+  const savedLoan = withSalary.staff_loans.find(item => item.id === loan.id);
+  const payrollRepayment = savedLoan.repayments.find(item => item.salary_expense_id === savedExpense.id);
+
+  assert.strictEqual(savedExpense.amount, 15000, 'Expense report must retain gross salary');
+  assert.strictEqual(savedExpense.salary_loan_deduction, 2000, 'Salary expense must itemize the loan deduction');
+  assert.strictEqual(afterSalary.closingCash, initialCash - 5000, 'Payroll deduction must not create Cash inflow');
+  assert.strictEqual(afterSalary.closingBank, beforeSalary.closingBank - 13000, 'Bank should decrease only by net salary paid');
+  assert.strictEqual(afterSalary.totalPaidExpenses - beforeSalary.totalPaidExpenses, 13000, 'Cash outflow totals should use the net salary payout');
+  assert.strictEqual(savedLoan.principal_amount - savedLoan.repayments.reduce((sum, item) => sum + item.amount, 0), 3000, 'Loan balance should fall by the salary deduction');
+  assert.strictEqual(payrollRepayment.method, 'salary_deduction');
+  assert.strictEqual(payrollRepayment.inflow_id, undefined, 'Salary deduction must not create a Cash/Bank receipt');
+  assert.strictEqual(statement.inflows.some(item => item.category === 'Staff Loan Repayment'), false, 'No cash inflow should be added for the set-off');
+});
+
+runTest('Salary loan deductions also reduce Cash correctly when net salary is paid in Cash', () => {
+  const withLoan = storage.addStaffLoan({
+    borrower_name: 'Payroll Cash Test', designation: 'Staff', principal_amount: 2000,
+    disbursed_channel: 'Bank', disbursed_date: '2026-10-07', disbursed_month_sheet: 'October 2026', notes: ''
+  });
+  const loan = withLoan.staff_loans.find(item => item.borrower_name === 'Payroll Cash Test');
+  const beforeSalary = computeDynamicStatementBalances(withLoan.maintenance_statements.find(s => s.sheet_name === 'October 2026'));
+  const data = storage.addExpense('October 2026', {
+    description: 'Salary - Payroll Cash Test', amount: 8000, category: 'Staff Salary', type: 'Cash',
+    status: 'Paid', date: '2026-10-22', salary_loan_deduction: 1000, salary_loan_borrower: loan.borrower_name
+  });
+  const statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const afterSalary = computeDynamicStatementBalances(statement);
+  assert.strictEqual(afterSalary.closingCash, beforeSalary.closingCash - 7000, 'Cash should decrease by gross salary less deduction');
+  assert.strictEqual(afterSalary.closingBank, beforeSalary.closingBank, 'Bank should remain unchanged');
+  assert.strictEqual(afterSalary.totalCashReceived, beforeSalary.totalCashReceived, 'Payroll set-off must not increase Cash receipts');
+  assert.strictEqual(data.staff_loans.find(item => item.id === loan.id).principal_amount - data.staff_loans.find(item => item.id === loan.id).repayments.reduce((sum, item) => sum + item.amount, 0), 1000);
+});
+
+runTest('Payroll deductions allocate oldest-first and edit/reversal/deletion restore loan and account balances atomically', () => {
+  let data = storage.getApartmentData();
+  const first = storage.addStaffLoan({
+    borrower_name: 'Payroll Split Test', designation: 'Staff', principal_amount: 2000,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-03', disbursed_month_sheet: 'October 2026', notes: ''
+  }).staff_loans.find(item => item.borrower_name === 'Payroll Split Test');
+  const withSecond = storage.addStaffLoan({
+    borrower_name: 'Payroll Split Test', designation: 'Staff', principal_amount: 3000,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-08', disbursed_month_sheet: 'October 2026', notes: ''
+  });
+  const second = withSecond.staff_loans.filter(item => item.borrower_name === 'Payroll Split Test').find(item => item.id !== first.id);
+  const bankAfterLoans = computeDynamicStatementBalances(withSecond.maintenance_statements.find(s => s.sheet_name === 'October 2026')).closingBank;
+  data = storage.addExpense('October 2026', {
+    description: 'Salary - Payroll Split Test', amount: 20000, category: 'Staff Salary', type: 'Bank',
+    status: 'Paid', date: '2026-10-26', salary_loan_deduction: 2500, salary_loan_borrower: 'Payroll Split Test'
+  });
+  let savedFirst = data.staff_loans.find(item => item.id === first.id);
+  let savedSecond = data.staff_loans.find(item => item.id === second.id);
+  assert.strictEqual(savedFirst.repayments.at(-1).amount, 2000, 'Oldest loan should be repaid first');
+  assert.strictEqual(savedSecond.repayments.at(-1).amount, 500, 'Remainder should be allocated to the next loan');
+  const salary = data.maintenance_statements.find(s => s.sheet_name === 'October 2026').expenses.find(item => item.description === 'Salary - Payroll Split Test');
+  const bankAfterPayroll = computeDynamicStatementBalances(data.maintenance_statements.find(s => s.sheet_name === 'October 2026')).closingBank;
+  assert.strictEqual(bankAfterPayroll, bankAfterLoans - 17500, 'Net salary should be paid once');
+  assert.throws(() => storage.updateExpense('October 2026', salary.id, {
+    ...salary, amount: 1000, salary_loan_deduction: 2500, salary_loan_borrower: 'Payroll Split Test'
+  }), /greater than the gross salary/i);
+  const afterFailedEdit = storage.getApartmentData();
+  assert.strictEqual(afterFailedEdit.maintenance_statements.find(s => s.sheet_name === 'October 2026').expenses.find(item => item.id === salary.id).salary_loan_deduction, 2500, 'Failed edit must preserve the original salary recovery');
+  assert.strictEqual(computeDynamicStatementBalances(afterFailedEdit.maintenance_statements.find(s => s.sheet_name === 'October 2026')).closingBank, bankAfterPayroll, 'Failed edit must preserve the account balance');
+
+  data = storage.updateExpense('October 2026', salary.id, {
+    ...salary, amount: 21000, salary_loan_deduction: 1000, salary_loan_borrower: 'Payroll Split Test'
+  });
+  savedFirst = data.staff_loans.find(item => item.id === first.id);
+  savedSecond = data.staff_loans.find(item => item.id === second.id);
+  assert.strictEqual(savedFirst.repayments.reduce((sum, item) => sum + item.amount, 0), 1000, 'Editing should replace, not duplicate, old allocation');
+  assert.strictEqual(savedSecond.repayments.length, 0, 'Old split share should be removed');
+  const editedStatement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert(Math.abs(computeDynamicStatementBalances(editedStatement).closingBank - (bankAfterLoans - 20000)) < 0.01, 'Edited salary should use updated net payout');
+
+  const payrollShare = savedFirst.repayments.find(item => item.salary_expense_id === salary.id);
+  data = storage.deleteLoanRepayment(first.id, payrollShare.id);
+  const afterRevert = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(afterRevert.expenses.find(item => item.id === salary.id).salary_loan_deduction, undefined, 'Reverting via loan history should clear the deduction');
+  assert(Math.abs(computeDynamicStatementBalances(afterRevert).closingBank - (bankAfterLoans - 21000)) < 0.01, 'Reverting set-off should account for gross salary payout');
+  assert.strictEqual(data.staff_loans.find(item => item.id === first.id).repayments.length, 0, 'Loan history should be restored');
+
+  data = storage.deleteExpense('October 2026', salary.id);
+  const afterDelete = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(computeDynamicStatementBalances(afterDelete).closingBank, bankAfterLoans, 'Deleting salary should restore its full recorded payout');
+});
+
+runTest('Payroll salary deductions reject invalid gross, outstanding, category, status, and closed-cycle inputs without persisting', () => {
+  const withLoan = storage.addStaffLoan({
+    borrower_name: 'Payroll Validation Test', designation: 'Staff', principal_amount: 500,
+    disbursed_channel: 'Cash', disbursed_date: '2026-10-06', disbursed_month_sheet: 'October 2026', notes: ''
+  });
+  const loan = withLoan.staff_loans.find(item => item.borrower_name === 'Payroll Validation Test');
+  const before = computeDynamicStatementBalances(withLoan.maintenance_statements.find(s => s.sheet_name === 'October 2026'));
+  const base = { description: 'Salary - Payroll Validation Test', category: 'Staff Salary', type: 'Cash', status: 'Paid', date: '2026-10-20', salary_loan_borrower: loan.borrower_name };
+  assert.throws(() => storage.addExpense('October 2026', { ...base, amount: 1000, salary_loan_deduction: 1200 }), /greater than the gross salary/i);
+  assert.throws(() => storage.addExpense('October 2026', { ...base, amount: 2000, salary_loan_deduction: 600 }), /exceeds .* outstanding loan balance/i);
+  assert.throws(() => storage.addExpense('October 2026', { ...base, amount: 1000, category: 'Maintenance & Repairs', salary_loan_deduction: 100 }), /only .*salary expense/i);
+  assert.throws(() => storage.addExpense('October 2026', { ...base, amount: 1000, status: 'Billed', salary_loan_deduction: 100 }), /only when the net salary is paid/i);
+  assert.throws(() => storage.addExpense('November 2026', { ...base, amount: 1000, salary_loan_deduction: 100 }), /requires explicit cycle initialization|not open|open cycle/i);
+  const after = storage.getApartmentData();
+  const afterStatement = after.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(afterStatement.expenses.some(item => item.description === base.description), false, 'Rejected salary records must not persist');
+  assert.strictEqual(computeDynamicStatementBalances(afterStatement).closingCash, before.closingCash, 'Rejected salary records must not alter Cash');
+  assert.strictEqual(after.staff_loans.find(item => item.id === loan.id).repayments.length, 0, 'Rejected salary records must not alter loan history');
+});
+
+// 24. FLAT OVERPAYMENT & SIGNED ADVANCE (+/-) ROLLOVER DEDUCTION
 runTest('Flat overpayment records signed advance credit and automatically reduces subsequent month total payable', () => {
   const data = storage.getApartmentData();
   const octMaint = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
@@ -881,6 +1011,79 @@ runTest('Flat overpayment records signed advance credit and automatically reduce
   assert.strictEqual(f102Nov.previous_pending, -1000, 'November carried-forward arrears must be -1000');
   assert.strictEqual(f102NovWater.pending_amount, -1000, 'November water statement pending_amount must be -1000');
   assert.strictEqual(f102Nov.total_payable, Math.round((f102Nov.actual + (-1000)) * 100) / 100, 'November total payable must be reduced by 1000 advance');
+});
+
+// 25. OVERPAYMENT ADVANCE MUST SURVIVE WATER-EXPENSE RE-SYNCHRONISATION
+runTest('Overpaid flats keep a signed advance credit (never clamped to zero) when water bills are recalculated', () => {
+  const data = storage.getApartmentData();
+  const oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const flat = oct.flats.find(f => f.flat === 103);
+  const overpay = Math.round((flat.actual + 5000) * 100) / 100;
+  storage.recordFlatPayment('October 2026', 103, overpay, 'Online', 'Big advance payment', '2026-10-10');
+
+  // Editing a tanker/electricity expense recalculates every flat's water bill and re-syncs pending dues.
+  storage.updateExpense('October 2026', oct.expenses.find(e => /electric/i.test(e.category || e.description)).id, {
+    ...oct.expenses.find(e => /electric/i.test(e.category || e.description)),
+    amount: oct.expenses.find(e => /electric/i.test(e.category || e.description)).amount + 100
+  });
+
+  const after = storage.getApartmentData();
+  const afterOct = after.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const afterFlat = afterOct.flats.find(f => f.flat === 103);
+  const payable = afterFlat.total_payable;
+
+  assert.strictEqual(afterFlat.pending, Math.round((payable - afterFlat.paid) * 100) / 100, 'Pending must equal total payable less payments');
+  assert(afterFlat.pending < -1, 'An overpaid flat must keep a negative (advance) pending');
+  assert.strictEqual(afterFlat.status, 'Advance', 'Status must be Advance');
+  assert(afterFlat.paid > payable, 'The overpayment itself must be preserved');
+});
+
+// 26. CLOSING RECONCILES A STALE RECORDED BALANCE FROM THE LEDGER AND ROLLS IT FORWARD
+runTest('Closing a cycle reconciles the stored balance mirror to the ledger and opens the next month on the real balance', () => {
+  const data = storage.getApartmentData();
+  const oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const expected = computeDynamicStatementBalances(oct);
+
+  // Simulate a drifted stored mirror (legacy writes left it behind the transaction ledger).
+  oct.cash_balance = 1;
+  oct.bank_balance = 2;
+  oct.cash_total_in = 3;
+  oct.bank_total_out = -4;
+  store.set('rockcliff_apartment_data_v10', JSON.stringify(data));
+
+  const water = data.water_statements.find(s => s.sheet_name === 'October 2026');
+  storage.saveWaterStatement(water);
+
+  assert.throws(() => storage.closeCycle('October 2026', ''), /reconciliation needs review/i, 'A stale mirror must still require an explanatory close note');
+
+  const closed = storage.closeCycle('October 2026', 'Reconciled stored mirror to the transaction ledger');
+  const octMaint = closed.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const novMaint = closed.maintenance_statements.find(s => s.sheet_name === 'November 2026');
+  const cycle = closed.cycles['October 2026'];
+
+  assert.strictEqual(octMaint.cash_balance, expected.closingCash, 'Stored cash mirror must be reconciled to the ledger at close');
+  assert.strictEqual(octMaint.bank_balance, expected.closingBank, 'Stored bank mirror must be reconciled to the ledger at close');
+  assert.strictEqual(cycle.closed_cash_balance, expected.closingCash);
+  assert.strictEqual(cycle.closed_bank_balance, expected.closingBank);
+  assert.strictEqual(novMaint.cash_opening, expected.closingCash, 'Next cycle must open on the ledger cash balance');
+  assert.strictEqual(novMaint.bank_opening, expected.closingBank, 'Next cycle must open on the ledger bank balance');
+});
+
+// 27. FIRST-RUN SEED MUST NEVER OVERWRITE THE SERVER LEDGER
+runTest('A first run on empty browser storage never pushes the bundled seed to /api/data', () => {
+  const originalWindow = globalThis.window;
+  const originalFetch = globalThis.fetch;
+  let posted = false;
+  globalThis.window = { dispatchEvent: () => {}, location: { origin: 'http://127.0.0.1:8080' } };
+  globalThis.fetch = () => { posted = true; return Promise.resolve({ ok: true, json: async () => ({}) }); };
+  try {
+    const fresh = storage.getApartmentData();
+    assert(Array.isArray(fresh.maintenance_statements) && fresh.maintenance_statements.length > 0, 'Seed must still render offline');
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.fetch = originalFetch;
+  }
+  assert.strictEqual(posted, false, 'The bundled seed must never be POSTed to /api/data');
 });
 
 console.log(`\n--- Test Results: ${passedCount} passed, ${failedCount} failed ---\n`);

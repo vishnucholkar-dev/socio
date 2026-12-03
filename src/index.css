@@ -57,3 +57,47 @@ html, body { overflow-x: hidden; }
     print-color-adjust: exact !important;
   }
 }
+
+/* Larger type for the monthly statement and its PDF preview only. */
+@media screen {
+  .monthly-statement-sheet [class~="text-[9px]"],
+  .monthly-statement-pdf-preview [class~="text-[9px]"] {
+    font-size: 11px !important;
+  }
+
+  .monthly-statement-sheet [class~="text-[10px]"],
+  .monthly-statement-pdf-preview [class~="text-[10px]"] {
+    font-size: 12px !important;
+  }
+
+  .monthly-statement-sheet [class~="text-[11px]"],
+  .monthly-statement-pdf-preview [class~="text-[11px]"] {
+    font-size: 13px !important;
+  }
+
+  .monthly-statement-sheet .text-xs,
+  .monthly-statement-pdf-preview .text-xs {
+    font-size: 14px !important;
+  }
+
+  .monthly-statement-sheet .text-sm,
+  .monthly-statement-pdf-preview .text-sm {
+    font-size: 15px !important;
+  }
+}
+
+@media print {
+  .monthly-statement-sheet [class~="text-[9px]"],
+  .monthly-statement-sheet [class~="text-[10px]"],
+  .monthly-statement-sheet [class~="text-[11px]"] {
+    font-size: 8pt !important;
+  }
+
+  .monthly-statement-sheet .text-xs {
+    font-size: 9pt !important;
+  }
+
+  .monthly-statement-sheet .text-sm {
+    font-size: 10pt !important;
+  }
+}

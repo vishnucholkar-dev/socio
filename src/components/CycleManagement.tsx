@@ -95,10 +95,12 @@ export const CycleManagement: React.FC<Props> = ({ data, month, isAdmin, onClose
 
       <section className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Summary label="Opening Cash" value={maintenance?.cash_opening || 0} />
-        <Summary label="Closing Cash (recorded)" value={maintenance?.cash_balance || 0} />
+        <Summary label="Closing Cash (ledger)" value={balances.cash} />
         <Summary label="Opening Bank" value={maintenance?.bank_opening || 0} />
-        <Summary label="Closing Bank (recorded)" value={maintenance?.bank_balance || 0} />
+        <Summary label="Closing Bank (ledger)" value={balances.bank} />
       </section>
+
+      {mismatch && <p className="px-1 text-xs text-amber-800">Stored closing figures (Cash {formatINRExact(balances.recordedCash)} / Bank {formatINRExact(balances.recordedBank)}) no longer match the transaction ledger. Closing uses the calculated ledger balance above and reconciles the stored figure.</p>}
 
       <section className="bg-white border border-slate-200 rounded-2xl p-5">
         <h3 className="font-bold text-slate-900">Pre-close review</h3>
