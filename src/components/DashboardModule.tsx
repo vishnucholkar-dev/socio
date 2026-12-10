@@ -224,6 +224,36 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </div>
       </div>
 
+      {/* Liquidity Snapshot — shown above the annual overview */}
+      <div className="w-full">
+        <div className="flex items-center space-x-1.5 mb-2.5 px-0.5">
+          <span className="p-1 rounded-md bg-emerald-100 text-emerald-700 font-bold text-xs">💰</span>
+          <h3 className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-700 truncate">
+            Cash Position • {selectedMonth}
+          </h3>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
+          <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
+            <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider truncate block">Cash in Hand</span>
+            <p className={`text-sm xs:text-base sm:text-xl lg:text-2xl font-black mt-1 font-mono tracking-tight truncate block ${dynamicMaint.closingCash < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{formatINR(dynamicMaint.closingCash)}</p>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Gate & petty cash</span>
+          </div>
+
+          <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
+            <span className="text-[9px] sm:text-[10px] font-bold text-blue-800 uppercase tracking-wider truncate block">Bank Balance</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-blue-700 mt-1 font-mono tracking-tight truncate block">{formatINR(dynamicMaint.closingBank)}</p>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Society bank account</span>
+          </div>
+
+          <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
+            <span className="text-[9px] sm:text-[10px] font-bold text-purple-800 uppercase tracking-wider truncate block">Total Liquid Funds</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-purple-700 mt-1 font-mono tracking-tight truncate block">{formatINR(dynamicMaint.totalLiquidFunds)}</p>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Cash + Bank combined</span>
+          </div>
+        </div>
+      </div>
+
       {/* Cumulative Year Society Intelligence Grid */}
       <div className="w-full">
         <div className="flex items-center space-x-1.5 mb-2.5 px-0.5">

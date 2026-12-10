@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { MaintenanceStatement, ExpenseItem, UserRole, CycleStatus, InflowItem, BalanceTransfer, StaffLoan, LoanRepayment } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, computeDynamicStatementBalances } from '../services/calculations';
+import { formatINR, computeDynamicStatementBalances, entryDateForCycle, todayISODate } from '../services/calculations';
 import { DollarSign, Wallet, CreditCard, Plus, Search, AlertCircle, CheckCircle2, TrendingUp } from './Icons';
 
 interface ExpensesModuleProps {
@@ -113,7 +113,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
   const [targetCycle, setTargetCycle] = useState<string>(selectedMonth);
-  const [entryDate, setEntryDate] = useState<string>(() => getFirstOfMonth(selectedMonth));
+  const [entryDate, setEntryDate] = useState<string>(() => entryDateForCycle(selectedMonth).date);
   const [desc, setDesc] = useState('');
   const [amt, setAmt] = useState<number>(0);
   const [category, setCategory] = useState('');
@@ -255,13 +255,13 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
 
   const handleTargetCycleChange = (newCycle: string) => {
     setTargetCycle(newCycle);
-    setEntryDate(getFirstOfMonth(newCycle));
+    setEntryDate(entryDateForCycle(newCycle).date);
   };
 
   const openNewEntry = (kind: 'expense' | 'inflow' | 'transfer') => {
     const initialCycle = (openCycles && openCycles.includes(selectedMonth)) ? selectedMonth : (openCycles?.[0] || selectedMonth);
     setTargetCycle(initialCycle);
-    setEntryDate(getFirstOfMonth(initialCycle));
+    setEntryDate(entryDateForCycle(initialCycle).date);
     setEntryKind(kind);
     setEditingExpense(null);
     setEditingExpenseId(null);
@@ -536,7 +536,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         {/* Cash in Hand */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm relative group">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand (IA-EA)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand</span>
             <div className="flex items-center space-x-1.5">
               {canEdit && onAdjustBalance && (
                 <button
@@ -569,7 +569,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
         {/* Bank Balance */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm relative group">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance (IB-EB)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance</span>
             <div className="flex items-center space-x-1.5">
               {canEdit && onAdjustBalance && (
                 <button
@@ -692,7 +692,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              {tab === 'all' ? 'All Expenses' : tab === 'Cash' ? 'Cash Expenses (EA)' : tab === 'Bank' ? 'Bank Expenses (EB)' : '🤝 Staff Loans & Advances'}
+              {tab === 'all' ? 'All Expenses' : tab === 'Cash' ? 'Cash Expenses' : tab === 'Bank' ? 'Bank Expenses' : '🤝 Staff Loans & Advances'}
             </button>
           ))}
         </div>
@@ -1196,6 +1196,14 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   required
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
+                <span className="block text-[10px] text-slate-400 mt-1">
+                  Today: {new Date(`${todayISODate()}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                </span>
+                {entryDateForCycle(targetCycle).clamped && (
+                  <span className="block text-[10px] font-semibold text-amber-700 mt-0.5">
+                    Today falls outside {targetCycle}; using {entryDateForCycle(targetCycle).date} so the entry stays in the open cycle.
+                  </span>
+                )}
               </div>
 
               <div>
@@ -1329,7 +1337,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                         }`}
                       >
                         <Wallet size={15} />
-                        <span>Cash (EA)</span>
+                        <span>Cash</span>
                       </button>
                       <button
                         type="button"
@@ -1341,7 +1349,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                         }`}
                       >
                         <CreditCard size={15} />
-                        <span>Bank (EB)</span>
+                        <span>Bank</span>
                       </button>
                     </div>
                   </div>
@@ -1692,7 +1700,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     }`}
                   >
                     <CreditCard size={15} />
-                    <span>Bank (EB)</span>
+                    <span>Bank</span>
                   </button>
                   <button
                     type="button"
@@ -1704,7 +1712,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     }`}
                   >
                     <Wallet size={15} />
-                    <span>Cash (EA)</span>
+                    <span>Cash</span>
                   </button>
                 </div>
                 <span className="text-[10px] text-slate-400 mt-1 block">
@@ -2000,7 +2008,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                       }`}
                     >
                       <Wallet size={15} />
-                      <span>Cash in Hand (IA)</span>
+                      <span>Cash in Hand</span>
                     </button>
                     <button
                       type="button"
@@ -2012,7 +2020,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                       }`}
                     >
                       <CreditCard size={15} />
-                      <span>Bank Inflows (IB)</span>
+                      <span>Bank Inflows</span>
                     </button>
                   </div>
                   <span className="text-[10px] text-slate-400 mt-1 block">

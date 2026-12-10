@@ -128,11 +128,11 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
         {/* 3 Key Balances Banner */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
           <div className="text-center p-3">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand (IA-EA)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand</span>
             <p className="text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
           </div>
           <div className="text-center p-3 border-y sm:border-y-0 sm:border-x border-slate-200">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance (IB-EB)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance</span>
             <p className="text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
           </div>
           <div className="text-center p-3">
@@ -148,7 +148,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center space-x-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                <h3 className="font-bold text-slate-900 text-sm">Receipts & Inflows (IA + IB)</h3>
+                <h3 className="font-bold text-slate-900 text-sm">Receipts & Inflows</h3>
               </div>
               <span className="text-xs font-mono font-bold text-emerald-700">
                 {formatINR(totalReceiptsAndInflows)}
@@ -160,7 +160,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
               <div>
                 <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center space-x-1">
                   <Wallet size={13} className="text-emerald-600" />
-                  <span>Cash Inflows (IA)</span>
+                  <span>Cash Inflows</span>
                 </p>
                 <table className="w-full text-xs">
                   <tbody className="divide-y divide-slate-100">
@@ -184,7 +184,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                       </tr>
                     ))}
                     <tr className="bg-emerald-50/50 font-bold">
-                      <td className="py-1.5 px-2 text-emerald-900">Total Cash Received (IA)</td>
+                      <td className="py-1.5 px-2 text-emerald-900">Total Cash Received</td>
                       <td className="py-1.5 px-2 text-right font-mono text-emerald-900">
                         {formatINR(totalCashReceived)}
                       </td>
@@ -197,7 +197,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
               <div>
                 <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center space-x-1">
                   <CreditCard size={13} className="text-blue-600" />
-                  <span>Bank Inflows (IB)</span>
+                  <span>Bank Inflows</span>
                 </p>
                 <table className="w-full text-xs">
                   <tbody className="divide-y divide-slate-100">
@@ -221,13 +221,13 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                       </tr>
                     ))}
                     <tr className="bg-blue-50/50 font-bold">
-                      <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows (IB)</td>
+                      <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows</td>
                       <td className="py-1.5 px-2 text-right font-mono text-blue-900">
                         {formatINR(totalBankInflows)}
                       </td>
                     </tr>
                     <tr className="bg-slate-100 font-extrabold border-t border-slate-300">
-                      <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds (Opening + IB)</td>
+                      <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds</td>
                       <td className="py-1.5 px-2 text-right font-mono text-slate-900">
                         {formatINR((currentMaint.bank_opening ?? 0) + totalBankInflows)}
                       </td>
@@ -243,7 +243,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center space-x-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
-                <h3 className="font-bold text-slate-900 text-sm">Expenses & Outflows (EA + EB)</h3>
+                <h3 className="font-bold text-slate-900 text-sm">Expenses & Outflows</h3>
               </div>
               <span className="text-xs font-mono font-bold text-rose-600">
                 {formatINR(totalExpenses)}
@@ -285,7 +285,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                   )}
                   <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
                     <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
-                      Total Paid Outflows (EA+EB)
+                      Total Paid Outflows
                     </td>
                     <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
                       {formatINR(totalExpenses)}

@@ -132,7 +132,7 @@ export interface CycleState {
 export interface CycleAuditEvent {
   id: string;
   month: string;
-  action: 'opened' | 'closed' | 'reopened' | 'legacy.initialized' | 'expense.created' | 'expense.updated' | 'expense.deleted' | 'inflow.created' | 'inflow.updated' | 'inflow.deleted' | 'transfer.created' | 'transfer.updated' | 'transfer.deleted' | 'payment.updated' | 'water.updated' | 'contact.saved' | 'contact.deleted' | 'config.created' | 'balance.adjusted' | 'loan.created' | 'loan.repayment' | 'loan.deleted' | 'loan.repayment.deleted';
+  action: 'opened' | 'closed' | 'reopened' | 'legacy.initialized' | 'expense.created' | 'expense.updated' | 'expense.deleted' | 'inflow.created' | 'inflow.updated' | 'inflow.deleted' | 'transfer.created' | 'transfer.updated' | 'transfer.deleted' | 'payment.updated' | 'water.updated' | 'contact.saved' | 'contact.deleted' | 'config.created' | 'balance.adjusted' | 'arrears.updated' | 'loan.created' | 'loan.repayment' | 'loan.deleted' | 'loan.repayment.deleted';
   occurred_at: string;
   actor: string;
   reason?: string;

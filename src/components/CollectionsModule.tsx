@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { MaintenanceStatement, FlatMaintenanceData, UserRole, WaterStatement, CycleStatus, PaymentChannel } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, sortFlatsBySequence } from '../services/calculations';
+import { formatINR, formatINRCeil, sortFlatsBySequence, entryDateForCycle, todayISODate } from '../services/calculations';
 import { Receipt, CheckCircle2, AlertCircle, Printer, DollarSign, Wallet, CreditCard, Search, ArrowRight } from './Icons';
 
 interface CollectionsModuleProps {
@@ -12,6 +12,7 @@ interface CollectionsModuleProps {
   selectedFlat: number;
   onRecordPayment: (monthSheet: string, flatNumber: number, paidAmount: number, mode: PaymentChannel, notes?: string, date?: string) => boolean;
   onResetPaymentToDue?: (monthSheet: string, flatNumber: number) => boolean;
+  onSetArrears?: (monthSheet: string, flatNumber: number, amount: number, reason?: string) => boolean;
   cycleStatus?: CycleStatus;
   openCycles?: string[];
 }
@@ -41,6 +42,7 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
   selectedFlat,
   onRecordPayment,
   onResetPaymentToDue,
+  onSetArrears,
   cycleStatus = 'legacy-closed',
   openCycles
 }) => {
@@ -58,13 +60,18 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
   // Payment Recording Modal State
   const [activePaymentFlat, setActivePaymentFlat] = useState<FlatMaintenanceData | null>(null);
   const [paymentCycle, setPaymentCycle] = useState<string>(selectedMonth);
-  const [paymentDate, setPaymentDate] = useState<string>(() => getFirstOfMonth(selectedMonth));
+  const [paymentDate, setPaymentDate] = useState<string>(() => entryDateForCycle(selectedMonth).date);
   const [payAmount, setPayAmount] = useState<number>(0);
   const [payMode, setPayMode] = useState<PaymentChannel>('Online');
   const [payNotes, setPayNotes] = useState<string>('');
 
   // Receipt Modal State
   const [receiptFlat, setReceiptFlat] = useState<FlatMaintenanceData | null>(null);
+
+  // Manual Arrears Modal State
+  const [arrearsFlat, setArrearsFlat] = useState<FlatMaintenanceData | null>(null);
+  const [arrearsAmount, setArrearsAmount] = useState<number>(0);
+  const [arrearsReason, setArrearsReason] = useState<string>('');
 
   if (!currentStatement) {
     return (
@@ -102,7 +109,7 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
     setActivePaymentFlat(flat);
     const initialCycle = (openCycles && openCycles.includes(selectedMonth)) ? selectedMonth : (openCycles?.[0] || selectedMonth);
     setPaymentCycle(initialCycle);
-    setPaymentDate(getFirstOfMonth(initialCycle));
+    setPaymentDate(entryDateForCycle(initialCycle).date);
     setPayAmount(flat.pending > 0 ? flat.pending : 1000);
     setPayMode(flat.mode === 'Due' ? 'Online' : (flat.mode || 'Online'));
     setPayNotes(flat.notes || '');
@@ -110,7 +117,7 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
 
   const handlePaymentCycleChange = (newCycle: string) => {
     setPaymentCycle(newCycle);
-    setPaymentDate(getFirstOfMonth(newCycle));
+    setPaymentDate(entryDateForCycle(newCycle).date);
     if (activePaymentFlat) {
       const targetStatement = allMaintenanceStatements.find(m => sameCalendarMonth(m.sheet_name, newCycle));
       const targetFlat = targetStatement?.flats.find(f => f.flat === activePaymentFlat.flat);
@@ -128,6 +135,17 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
     }
   };
 
+  const handleSubmitArrears = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!arrearsFlat || !canEdit || !onSetArrears) return;
+    if (!Number.isFinite(arrearsAmount)) return;
+    if (!arrearsReason.trim()) return;
+    if (onSetArrears(currentStatement.sheet_name, arrearsFlat.flat, arrearsAmount, arrearsReason.trim())) {
+      setArrearsFlat(null);
+      setArrearsReason('');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {cycleStatus !== 'open' && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">This cycle is {cycleStatus === 'initialization-required' ? 'pending explicit initialization by an administrator' : cycleStatus === 'legacy-closed' ? 'legacy closed and locked' : cycleStatus || 'not open'}; collections are view-only.</div>}
@@ -141,9 +159,9 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
               <Receipt size={18} />
             </span>
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2">{formatINR(totalBilled)}</p>
+          <p className="text-2xl font-bold text-slate-900 mt-2">{formatINRCeil(totalBilled)}</p>
           <p className="text-xs text-slate-400 mt-1">
-            {totalPriorArrears > 0 ? `${formatINR(totalMonthActual)} + ${formatINR(totalPriorArrears)} arrears` : '32 Flats Combined'}
+            {totalPriorArrears > 0 ? `${formatINRCeil(totalMonthActual)} + ${formatINRCeil(totalPriorArrears)} arrears` : '32 Flats Combined'}
           </p>
         </div>
 
@@ -154,7 +172,7 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
               <CheckCircle2 size={18} />
             </span>
           </div>
-          <p className="text-2xl font-bold text-emerald-600 mt-2">{formatINR(totalCollected)}</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-2">{formatINRCeil(totalCollected)}</p>
           <p className="text-xs text-slate-400 mt-1">{paidCount} of 32 flats paid</p>
         </div>
 
@@ -165,10 +183,10 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
               <AlertCircle size={18} />
             </span>
           </div>
-          <p className="text-2xl font-bold text-rose-600 mt-2">{formatINR(totalPending)}</p>
+          <p className="text-2xl font-bold text-rose-600 mt-2">{formatINRCeil(totalPending)}</p>
           <p className="text-xs text-slate-400 mt-1">
             {duesCount} flats pending
-            {totalAdvance > 0 && <span className="text-emerald-700 font-bold block mt-0.5">• {formatINR(totalAdvance)} Advance Credit ({advanceCount})</span>}
+            {totalAdvance > 0 && <span className="text-emerald-700 font-bold block mt-0.5">• {formatINRCeil(totalAdvance)} Advance Credit ({advanceCount})</span>}
           </p>
         </div>
 
@@ -387,11 +405,106 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
                     To Due
                   </button>
                 )}
+
+                {canEdit && currentRole === 'admin' && onSetArrears && (
+                  <button
+                    onClick={() => {
+                      setArrearsFlat(flat);
+                      setArrearsAmount(flat.previous_pending || 0);
+                      setArrearsReason('');
+                    }}
+                    title="Set carried-forward arrears or advance credit for this flat"
+                    className="px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-lg border border-amber-200 transition-colors"
+                  >
+                    Arrears
+                  </button>
+                )}
               </div>
             </div>
           );
         })}
       </div>
+
+      {/* Manual Arrears / Advance Modal */}
+      {arrearsFlat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95">
+            <h3 className="text-lg font-bold text-slate-900">Set Carried-Forward Arrears</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Flat {arrearsFlat.flat} • {currentStatement.title || currentStatement.sheet_name}
+            </p>
+
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div className="flex justify-between"><span className="text-slate-500">Month bill</span><span className="font-mono font-bold text-slate-900">{formatINR(arrearsFlat.actual)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Paid so far</span><span className="font-mono font-bold text-emerald-700">{formatINR(arrearsFlat.paid || 0)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Current arrears</span><span className="font-mono font-bold text-slate-900">{formatINR(arrearsFlat.previous_pending || 0)}</span></div>
+            </div>
+
+            <form onSubmit={handleSubmitArrears} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Arrears / Advance (₹)</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={arrearsAmount || 0}
+                  onChange={(e) => setArrearsAmount(Number(e.target.value))}
+                  required
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+                <span className="block text-[10px] text-slate-400 mt-1">
+                  Positive = money still owed from earlier months. Negative = advance credit. Enter 0 to clear.
+                </span>
+              </div>
+
+              {(() => {
+                const newPayable = (arrearsFlat.actual || 0) + (Number.isFinite(arrearsAmount) ? arrearsAmount : 0);
+                const newPending = newPayable - (arrearsFlat.paid || 0);
+                return (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 text-[11px] space-y-1">
+                    <div className="flex justify-between"><span className="text-slate-600">New total payable</span><span className="font-mono font-bold text-slate-900">{formatINR(newPayable)}</span></div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">{newPending < -1 ? 'New advance credit' : 'New pending dues'}</span>
+                      <span className={`font-mono font-bold ${newPending > 1 ? 'text-rose-600' : newPending < -1 ? 'text-blue-700' : 'text-slate-500'}`}>
+                        {newPending < -1 ? `-${formatINR(Math.abs(newPending))}` : formatINR(newPending)}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 pt-0.5">Cash and Bank balances are not affected by arrears.</p>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Reason <span className="text-rose-500">*</span></label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. June–August dues carried in from the old register"
+                  value={arrearsReason}
+                  onChange={(e) => setArrearsReason(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setArrearsFlat(null)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!arrearsReason.trim() || !Number.isFinite(arrearsAmount)}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-sm disabled:bg-slate-300"
+                >
+                  Save Arrears
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Payment Recording Modal */}
       {activePaymentFlat && (
@@ -427,6 +540,14 @@ export const CollectionsModule: React.FC<CollectionsModuleProps> = ({
                   required
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
+                <span className="block text-[10px] text-slate-400 mt-1">
+                  Today: {new Date(`${todayISODate()}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                </span>
+                {entryDateForCycle(paymentCycle).clamped && (
+                  <span className="block text-[10px] font-semibold text-amber-700 mt-0.5">
+                    Today falls outside {paymentCycle}; using {entryDateForCycle(paymentCycle).date} so the receipt stays in the open cycle.
+                  </span>
+                )}
               </div>
 
               <div>

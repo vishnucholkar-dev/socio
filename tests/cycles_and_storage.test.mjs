@@ -17,7 +17,7 @@ globalThis.CustomEvent = class {
 };
 
 const storage = await import('../src/services/storage.ts');
-const { computeDynamicStatementBalances } = await import('../src/services/calculations.ts');
+const { computeDynamicStatementBalances, formatINRCeil, entryDateForCycle, todayISODate, cycleDateBounds } = await import('../src/services/calculations.ts');
 
 let passedCount = 0;
 let failedCount = 0;
@@ -1084,6 +1084,105 @@ runTest('A first run on empty browser storage never pushes the bundled seed to /
     globalThis.fetch = originalFetch;
   }
   assert.strictEqual(posted, false, 'The bundled seed must never be POSTed to /api/data');
+});
+
+// 28. MANUAL ARREARS ENTRY
+runTest('Manual arrears update payable, pending, status, water pending and dues list without touching Cash/Bank', () => {
+  const before = storage.getApartmentData();
+  const beforeOct = before.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const beforeDyn = computeDynamicStatementBalances(beforeOct);
+  const target = beforeOct.flats.find(f => f.flat === 101);
+
+  const data = storage.setFlatArrears('October 2026', 101, 500, 'Old register dues carried forward');
+  const oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const flat = oct.flats.find(f => f.flat === 101);
+  const water = data.water_statements.find(s => s.sheet_name === 'October 2026').flats.find(f => f.flat === 101);
+  const dyn = computeDynamicStatementBalances(oct);
+
+  assert.strictEqual(flat.previous_pending, 500, 'Arrears must be stored');
+  assert.strictEqual(flat.total_payable, Math.round((target.actual + 500) * 100) / 100, 'Total payable must include arrears');
+  assert.strictEqual(flat.pending, Math.round((flat.total_payable - flat.paid) * 100) / 100, 'Pending must reconcile');
+  assert.strictEqual(water.pending_amount, 500, 'Water statement pending amount must follow');
+  assert.strictEqual(dyn.closingCash, beforeDyn.closingCash, 'Arrears must not move Cash');
+  assert.strictEqual(dyn.closingBank, beforeDyn.closingBank, 'Arrears must not move Bank');
+  if (flat.pending > 1) {
+    assert(oct.dues_list.some(item => item.item === 'Flat 101'), 'Dues list must include the flat');
+  }
+  const audit = data.cycle_audit.filter(event => event.action === 'arrears.updated');
+  assert.strictEqual(audit.length, 1, 'Arrears change must be audited');
+  assert.strictEqual(audit[0].record_id, '101');
+});
+
+runTest('Negative manual arrears record an advance credit and zero clears the balance', () => {
+  const seedOct = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const target = seedOct.flats.find(f => f.flat === 102);
+  storage.recordFlatPayment('October 2026', 102, target.actual, 'Online', 'Paid in full before advance entry', '2026-10-10');
+
+  let data = storage.setFlatArrears('October 2026', 102, -300, 'Advance brought in from old books');
+  const oct = () => data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  let flat = oct().flats.find(f => f.flat === 102);
+  assert.strictEqual(flat.previous_pending, -300);
+  assert(flat.pending < -1, 'A negative previous pending must produce an advance');
+  assert.strictEqual(flat.status, 'Advance');
+
+  data = storage.setFlatArrears('October 2026', 102, 0, 'Cleared');
+  flat = oct().flats.find(f => f.flat === 102);
+  assert.strictEqual(flat.previous_pending, 0);
+  assert.strictEqual(flat.pending, Math.round((flat.total_payable - flat.paid) * 100) / 100);
+  assert.strictEqual(flat.status, 'Paid');
+});
+
+runTest('Manual arrears are rejected outside the open cycle and for unknown flats', () => {
+  assert.throws(() => storage.setFlatArrears('November 2026', 101, 100, 'x'), /requires explicit cycle initialization|not open|closed/i);
+  assert.throws(() => storage.setFlatArrears('October 2026', 999, 100, 'x'), /not present/i);
+  assert.throws(() => storage.setFlatArrears('October 2026', 101, Number.NaN, 'x'), /finite number/i);
+});
+
+runTest('Manual arrears carry into the next month through rollover', () => {
+  const withArrears = storage.setFlatArrears('October 2026', 103, 750, 'Migrated arrears');
+  const octWater = withArrears.water_statements.find(s => s.sheet_name === 'October 2026');
+  storage.saveWaterStatement(octWater);
+  const octFlat = storage.getApartmentData().maintenance_statements.find(s => s.sheet_name === 'October 2026').flats.find(f => f.flat === 103);
+  const closed = storage.closeCycle('October 2026', 'Closed after adding migrated arrears');
+  const novFlat = closed.maintenance_statements.find(s => s.sheet_name === 'November 2026').flats.find(f => f.flat === 103);
+  const novWaterFlat = closed.water_statements.find(s => s.sheet_name === 'November 2026').flats.find(f => f.flat === 103);
+  assert.strictEqual(octFlat.previous_pending, 750);
+  assert.strictEqual(novFlat.previous_pending, octFlat.pending, 'Rollover must carry the outstanding balance');
+  assert.strictEqual(novWaterFlat.pending_amount, octFlat.pending, 'Water statement must carry the same arrears');
+});
+
+// 29. COLLECTIONS ROUND-UP AND ENTRY DATE DEFAULTS
+runTest('formatINRCeil rounds whole rupees upward and keeps negatives and zero sane', () => {
+  assert.strictEqual(formatINRCeil(91131.23), '₹91,132');
+  assert.strictEqual(formatINRCeil(2685.91), '₹2,686');
+  assert.strictEqual(formatINRCeil(2686), '₹2,686');
+  assert.strictEqual(formatINRCeil(0), '₹0');
+  assert.strictEqual(formatINRCeil(-0.4), '₹0');
+  assert.strictEqual(formatINRCeil(-100.2), '₹-100');
+  assert.strictEqual(formatINRCeil(undefined), '₹0');
+  assert.strictEqual(formatINRCeil(Number.NaN), '₹0');
+});
+
+runTest('Entry dates default to today inside the open cycle and clamp to its edges otherwise', () => {
+  const now = new Date();
+  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const currentLabel = `${monthNames[now.getMonth()]} ${now.getFullYear()}`;
+
+  const inside = entryDateForCycle(currentLabel);
+  assert.strictEqual(inside.date, todayISODate(), 'Inside the current month the date must be today');
+  assert.strictEqual(inside.clamped, false);
+
+  const past = entryDateForCycle('March 2024');
+  assert.strictEqual(past.date, '2024-03-31', 'A past cycle clamps to its last day');
+  assert.strictEqual(past.clamped, true);
+
+  const future = entryDateForCycle('January 2030');
+  assert.strictEqual(future.date, '2030-01-01', 'A future cycle clamps to its first day');
+  assert.strictEqual(future.clamped, true);
+
+  const bounds = cycleDateBounds('February 2026');
+  assert.strictEqual(bounds.first, '2026-02-01');
+  assert.strictEqual(bounds.last, '2026-02-28', 'February must end on the 28th');
 });
 
 console.log(`\n--- Test Results: ${passedCount} passed, ${failedCount} failed ---\n`);

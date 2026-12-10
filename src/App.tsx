@@ -16,6 +16,7 @@ import {
   updateBalanceTransfer,
   deleteBalanceTransfer,
   adjustAccountBalance,
+  setFlatArrears,
   addStaffLoan,
   addLoanRepayment,
   deleteLoanRepayment,
@@ -148,6 +149,9 @@ export const App: React.FC = () => {
   const handleAdjustBalance = (month: string, channel: 'Cash' | 'Bank', adjustment: { type: 'delta' | 'exact'; amount: number; reason?: string }) =>
     runAction(() => adjustAccountBalance(month, channel, adjustment));
 
+  const handleSetArrears = (month: string, flatNumber: number, amount: number, reason?: string) =>
+    runAction(() => setFlatArrears(month, flatNumber, amount, reason));
+
   const handleAddStaffLoan = (loan: Omit<StaffLoan, 'id' | 'repayments' | 'status'>) => runAction(() => addStaffLoan(loan));
   const handleAddLoanRepayment = (loanId: string, repayment: Omit<LoanRepayment, 'id'>) => runAction(() => addLoanRepayment(loanId, repayment));
   const handleDeleteLoanRepayment = (loanId: string, repaymentId: string) => runAction(() => deleteLoanRepayment(loanId, repaymentId));
@@ -260,6 +264,7 @@ export const App: React.FC = () => {
             selectedFlat={selectedFlat}
             onRecordPayment={handleRecordPayment}
             onResetPaymentToDue={handleResetPaymentToDue}
+            onSetArrears={handleSetArrears}
             cycleStatus={selectedCycleStatus}
             openCycles={availableMonths.filter(m => data.cycles?.[m]?.status === 'open')}
           />

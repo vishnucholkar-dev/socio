@@ -1182,6 +1182,63 @@ export function adjustAccountBalance(
   return data;
 }
 
+/**
+ * Sets a flat's carried-forward arrears for the open cycle. A positive amount is money owed;
+ * a negative amount is an advance credit. Cash/Bank, receipts and paid amounts are never touched.
+ */
+export function setFlatArrears(month: string, flatNumber: number, arrearsAmount: number, reason?: string): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  if (typeof flatNumber !== 'number' || !Number.isFinite(flatNumber)) throw new Error('A valid flat number is required.');
+  if (!Number.isFinite(arrearsAmount)) throw new Error('Arrears amount must be a finite number.');
+
+  const m = getMaintenance(data, month);
+  const flat = m.flats.find(item => item.flat === flatNumber);
+  if (!flat) throw new Error(`Flat ${flatNumber} is not present in ${month}.`);
+
+  const previousArrears = money(flat.previous_pending || 0);
+  const nextArrears = money(arrearsAmount);
+  const before = {
+    flat: flat.flat,
+    previous_pending: previousArrears,
+    total_payable: flat.total_payable,
+    pending: flat.pending,
+    status: flat.status
+  };
+
+  flat.previous_pending = nextArrears;
+  flat.total_payable = money((flat.actual || 0) + nextArrears);
+  flat.pending = money(flat.total_payable - (flat.paid || 0));
+  flat.status = flat.pending < -1 ? 'Advance' : (flat.pending <= 1 ? 'Paid' : ((flat.paid || 0) > 0 ? 'Partial' : 'Due'));
+
+  const water = data.water_statements.find(item => sameCalendarMonth(item.sheet_name, month));
+  const waterFlat = water?.flats.find(item => item.flat === flatNumber);
+  if (waterFlat) {
+    waterFlat.pending_amount = nextArrears;
+    waterFlat.total_payable = money((waterFlat.actual_amount || 0) + nextArrears);
+  }
+
+  m.dues_list = m.flats.filter(item => item.pending > 1).map(item => ({ item: `Flat ${item.flat}`, amount: item.pending }));
+
+  audit(data, {
+    month,
+    action: 'arrears.updated',
+    record_id: String(flatNumber),
+    reason: reason?.trim() || `Manual arrears for Flat ${flatNumber}`,
+    before: before as unknown as Record<string, unknown>,
+    after: {
+      flat: flat.flat,
+      previous_pending: flat.previous_pending,
+      total_payable: flat.total_payable,
+      pending: flat.pending,
+      status: flat.status
+    }
+  });
+
+  persist(data);
+  return data;
+}
+
 export function saveSingleFlatWaterReading(
   monthSheet: string,
   flatNumber: number,

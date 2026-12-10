@@ -16,6 +16,46 @@ export function formatINRExact(val: number | undefined | null): string {
   });
 }
 
+/** Whole rupees rounded up (2,685.91 → ₹2,686). Negatives round toward zero. */
+export function formatINRCeil(val: number | undefined | null): string {
+  if (val === undefined || val === null || isNaN(val)) return '₹0';
+  const rounded = Math.ceil(Number(val));
+  const normalised = rounded === 0 ? 0 : rounded;
+  return '₹' + normalised.toLocaleString('en-IN', { maximumFractionDigits: 0, minimumFractionDigits: 0 });
+}
+
+/** Local calendar date as YYYY-MM-DD (avoids the UTC shift of toISOString). */
+export function todayISODate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** First and last calendar date of a "Month YYYY" label, as ISO strings. */
+export function cycleDateBounds(monthLabel: string): { first: string; last: string } {
+  const parsed = new Date(`${monthLabel} 1 UTC`);
+  if (isNaN(parsed.getTime())) {
+    const today = todayISODate();
+    return { first: today, last: today };
+  }
+  const year = parsed.getUTCFullYear();
+  const month = parsed.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const prefix = `${year}-${String(month).padStart(2, '0')}`;
+  return { first: `${prefix}-01`, last: `${prefix}-${String(lastDay).padStart(2, '0')}` };
+}
+
+/** Today when it belongs to the cycle, otherwise the nearest valid day in that cycle. */
+export function entryDateForCycle(monthLabel: string): { date: string; clamped: boolean } {
+  const today = todayISODate();
+  const { first, last } = cycleDateBounds(monthLabel);
+  if (today < first) return { date: first, clamped: true };
+  if (today > last) return { date: last, clamped: true };
+  return { date: today, clamped: false };
+}
+
 export function formatLiters(val: number | undefined | null): string {
   if (val === undefined || val === null || isNaN(val)) return '0 L';
   return Number(val).toLocaleString('en-IN') + ' L';

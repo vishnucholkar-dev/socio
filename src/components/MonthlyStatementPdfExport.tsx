@@ -136,7 +136,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         </tr>
       `).join('')}
       <tr style="background: #f0fdf4; font-weight: 700;">
-        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #065f46;">Total Cash Received (IA)</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #065f46;">Total Cash Received</td>
         <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #065f46;">₹${totalCashIn.toLocaleString('en-IN')}</td>
       </tr>
     `;
@@ -159,11 +159,11 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         </tr>
       `).join('')}
       <tr style="background: #eff6ff; font-weight: 700;">
-        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #1e40af;">Total Bank Inflows (IB)</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #1e40af;">Total Bank Inflows</td>
         <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #1e40af;">₹${totalBankIn.toLocaleString('en-IN')}</td>
       </tr>
       <tr style="background: #f1f5f9; font-weight: 800;">
-        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #0f172a;">Total Available Bank Funds (Opening + IB)</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #0f172a;">Total Available Bank Funds</td>
         <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #0f172a;">₹${((statement.bank_opening ?? 0) + totalBankIn).toLocaleString('en-IN')}</td>
       </tr>
     `;
@@ -471,11 +471,11 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         <!-- 3 Key Balances Banner -->
         <div class="balances-grid">
           <div>
-            <div class="b-label">Cash in Hand (IA-EA)</div>
+            <div class="b-label">Cash in Hand</div>
             <div class="b-val" style="color: ${dynamic.closingCash < 0 ? '#e11d48' : '#059669'};">₹${dynamic.closingCash.toLocaleString('en-IN')}</div>
           </div>
           <div style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1;">
-            <div class="b-label">Bank Balance (IB-EB)</div>
+            <div class="b-label">Bank Balance</div>
             <div class="b-val" style="color: #2563eb;">₹${dynamic.closingBank.toLocaleString('en-IN')}</div>
           </div>
           <div>
@@ -491,7 +491,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <div class="card-head">
               <span class="card-title" style="color: #047857;">
                 <span style="display:inline-block; width:6px; height:6px; border-radius:9999px; background:#10b981;"></span>
-                Receipts & Inflows (IA + IB)
+                Receipts & Inflows
               </span>
               <span class="card-val" style="color: #047857;">₹${totalFlatPaid.toLocaleString('en-IN')}</span>
             </div>
@@ -499,7 +499,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <!-- Cash Inflows -->
             <div style="margin-bottom: 6px;">
               <div style="font-size: 6.8pt; font-weight: 800; color: #334155; text-transform: uppercase; margin-bottom: 2px;">
-                Cash Inflows (IA)
+                Cash Inflows
               </div>
               <table>
                 <tbody>
@@ -511,7 +511,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <!-- Bank Inflows -->
             <div>
               <div style="font-size: 6.8pt; font-weight: 800; color: #334155; text-transform: uppercase; margin-bottom: 2px;">
-                Bank Inflows (IB)
+                Bank Inflows
               </div>
               <table>
                 <tbody>
@@ -526,7 +526,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <div class="card-head">
               <span class="card-title" style="color: #be123c;">
                 <span style="display:inline-block; width:6px; height:6px; border-radius:9999px; background:#f43f5e;"></span>
-                Expenses & Outflows (EA + EB)
+                Expenses & Outflows
               </span>
               <span class="card-val" style="color: #be123c;">₹${totalPaidExpenses.toLocaleString('en-IN')}</span>
             </div>
@@ -542,7 +542,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
               <tbody>
                 ${paidExpensesRows}
                 <tr style="background: #fff1f2; font-weight: 800;">
-                  <td colspan="2" style="padding: 3px 6px; border: 1px solid #fecdd3; color: #881337; text-transform: uppercase; font-size: 6.5pt;">Total Paid Outflows (EA+EB)</td>
+                  <td colspan="2" style="padding: 3px 6px; border: 1px solid #fecdd3; color: #881337; text-transform: uppercase; font-size: 6.5pt;">Total Paid Outflows</td>
                   <td style="padding: 3px 6px; border: 1px solid #fecdd3; text-align: right; font-family: monospace; color: #881337;">₹${totalPaidExpenses.toLocaleString('en-IN')}</td>
                 </tr>
               </tbody>
@@ -710,11 +710,11 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         {/* 3 Key Balances Banner */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
           <div className="text-center p-3">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand (IA-EA)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand</span>
             <p className="text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
           </div>
           <div className="text-center p-3 border-y sm:border-y-0 sm:border-x border-slate-200">
-            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance (IB-EB)</span>
+            <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance</span>
             <p className="text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
           </div>
           <div className="text-center p-3">
@@ -730,7 +730,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center space-x-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                <h3 className="font-bold text-slate-900 text-sm">Receipts & Inflows (IA + IB)</h3>
+                <h3 className="font-bold text-slate-900 text-sm">Receipts & Inflows</h3>
               </div>
               <span className="text-xs font-mono font-bold text-emerald-700">
                 {formatINR(totalReceiptsAndInflows)}
@@ -741,7 +741,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
               {/* Cash Inflows */}
               <div>
                 <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center space-x-1">
-                  <span>Cash Inflows (IA)</span>
+                  <span>Cash Inflows</span>
                 </p>
                 <table className="w-full text-xs">
                   <tbody className="divide-y divide-slate-100">
@@ -762,7 +762,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                       </tr>
                     ))}
                     <tr className="bg-emerald-50/50 font-bold">
-                      <td className="py-1.5 px-2 text-emerald-900">Total Cash Received (IA)</td>
+                      <td className="py-1.5 px-2 text-emerald-900">Total Cash Received</td>
                       <td className="py-1.5 px-2 text-right font-mono text-emerald-900">
                         {formatINR(totalCashIn)}
                       </td>
@@ -774,7 +774,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
               {/* Bank Inflows */}
               <div>
                 <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5 flex items-center space-x-1">
-                  <span>Bank Inflows (IB)</span>
+                  <span>Bank Inflows</span>
                 </p>
                 <table className="w-full text-xs">
                   <tbody className="divide-y divide-slate-100">
@@ -795,13 +795,13 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                       </tr>
                     ))}
                     <tr className="bg-blue-50/50 font-bold">
-                      <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows (IB)</td>
+                      <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows</td>
                       <td className="py-1.5 px-2 text-right font-mono text-blue-900">
                         {formatINR(totalBankIn)}
                       </td>
                     </tr>
                     <tr className="bg-slate-100 font-extrabold border-t border-slate-300">
-                      <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds (Opening + IB)</td>
+                      <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds</td>
                       <td className="py-1.5 px-2 text-right font-mono text-slate-900">
                         {formatINR((statement.bank_opening ?? 0) + totalBankIn)}
                       </td>
@@ -817,7 +817,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <div className="flex items-center space-x-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
-                <h3 className="font-bold text-slate-900 text-sm">Expenses & Outflows (EA + EB)</h3>
+                <h3 className="font-bold text-slate-900 text-sm">Expenses & Outflows</h3>
               </div>
               <span className="text-xs font-mono font-bold text-rose-600">
                 {formatINR(totalPaidExpenses)}
@@ -857,7 +857,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                   )}
                   <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
                     <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
-                      Total Paid Outflows (EA+EB)
+                      Total Paid Outflows
                     </td>
                     <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
                       {formatINR(totalPaidExpenses)}
