@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { WaterStatement, UserRole, FlatWaterData, CycleStatus, MaintenanceStatement } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, formatINRExact, formatLiters, calculateWaterBilling } from '../services/calculations';
+import { formatINR, formatINRExact, formatLiters, calculateWaterBilling, isCarriedExpense, waterCostInputs } from '../services/calculations';
 import { Droplet, Calendar, AlertCircle, CheckCircle2, Plus, ArrowRight, Printer } from './Icons';
 import { WaterMeterPdfExport } from './WaterMeterPdfExport';
 
@@ -51,14 +51,10 @@ export const WaterMeterModule: React.FC<WaterMeterModuleProps> = ({
   const currentMaint = allMaintenanceStatements?.find(m => sameCalendarMonth(m.sheet_name, selectedMonth));
   const canEdit = cycleStatus === 'open' && currentRole !== 'user' && matchingStatements.length === 1;
 
-  // Derive tanker and electricity expenses directly from current cycle's maintenance statement
-  const cycleExpenses = currentMaint?.expenses || [];
-  const expenseTankerTotal = cycleExpenses
-    .filter(e => (e.category || '').toLowerCase().includes('tanker') || e.description.toLowerCase().includes('tanker'))
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
-  const expenseElecTotal = cycleExpenses
-    .filter(e => (e.category || '').toLowerCase().includes('electric') || (e.category || '').toLowerCase().includes('power') || e.description.toLowerCase().includes('electricity'))
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
+  // Derive tanker and electricity expenses directly from current cycle's maintenance statement.
+  // Carried unpaid bills are excluded: the month that accrued them already billed them through water.
+  const { tankerTotal: expenseTankerTotal, electricityTotal: expenseElecTotal } = waterCostInputs(currentMaint?.expenses);
+  const carriedBills = (currentMaint?.expenses || []).filter(isCarriedExpense);
 
   const initialTanker = expenseTankerTotal > 0 ? expenseTankerTotal : (currentStatement?.tanker_bill || 0);
   const initialElec = expenseElecTotal > 0 ? expenseElecTotal : (currentStatement?.electricity_bill || 0);
@@ -328,6 +324,14 @@ export const WaterMeterModule: React.FC<WaterMeterModuleProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {carriedBills.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-900">
+          <strong>Not part of this month's water costing:</strong>{' '}
+          {carriedBills.map(bill => `${bill.description} ${formatINR(bill.amount)} (carried from ${bill.carried_from})`).join(' · ')}
+          {' '}— these are unpaid previous-month bills, already billed through that month's water charges. Add this month's bill above.
         </div>
       )}
 

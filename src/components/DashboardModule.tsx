@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ApartmentData, UserRole } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, formatLiters, computeDynamicStatementBalances } from '../services/calculations';
+import { formatINR, formatLiters, computeDynamicStatementBalances, computeFdPortfolio } from '../services/calculations';
 import { Building, Droplet, Receipt, DollarSign, Users, AlertCircle, CheckCircle2, ArrowRight, Phone, TrendingUp } from './Icons';
 
 interface DashboardModuleProps {
@@ -22,6 +22,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const currentMaint = data.maintenance_statements.find(m => sameCalendarMonth(m.sheet_name, selectedMonth));
   const currentWater = data.water_statements.find(w => sameCalendarMonth(w.sheet_name, selectedMonth));
   const dynamicMaint = computeDynamicStatementBalances(currentMaint);
+  const fdPortfolio = computeFdPortfolio(data);
+  const totalFundsWithFd = Math.round((dynamicMaint.totalLiquidFunds + fdPortfolio.fdHeld + Number.EPSILON) * 100) / 100;
 
   // Current Month Specific Metrics (including prior arrears)
   const totalBilled = currentMaint?.flats.reduce((acc, f) => acc + (f.total_payable ?? ((f.actual || 0) + (f.previous_pending || 0))), 0) || 0;
@@ -233,7 +235,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           </h3>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5">
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
             <span className="text-[9px] sm:text-[10px] font-bold text-emerald-800 uppercase tracking-wider truncate block">Cash in Hand</span>
             <p className={`text-sm xs:text-base sm:text-xl lg:text-2xl font-black mt-1 font-mono tracking-tight truncate block ${dynamicMaint.closingCash < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>{formatINR(dynamicMaint.closingCash)}</p>
@@ -243,13 +245,19 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
             <span className="text-[9px] sm:text-[10px] font-bold text-blue-800 uppercase tracking-wider truncate block">Bank Balance</span>
             <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-blue-700 mt-1 font-mono tracking-tight truncate block">{formatINR(dynamicMaint.closingBank)}</p>
-            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Society bank account</span>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">After FD movements</span>
+          </div>
+
+          <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
+            <span className="text-[9px] sm:text-[10px] font-bold text-indigo-800 uppercase tracking-wider truncate block">FD Held</span>
+            <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-indigo-700 mt-1 font-mono tracking-tight truncate block">{formatINR(fdPortfolio.fdHeld)}</p>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">{fdPortfolio.activeCount} active FD(s)</span>
           </div>
 
           <div className="bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-xs flex flex-col justify-between min-w-0 overflow-hidden">
             <span className="text-[9px] sm:text-[10px] font-bold text-purple-800 uppercase tracking-wider truncate block">Total Liquid Funds</span>
             <p className="text-sm xs:text-base sm:text-xl lg:text-2xl font-black text-purple-700 mt-1 font-mono tracking-tight truncate block">{formatINR(dynamicMaint.totalLiquidFunds)}</p>
-            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">Cash + Bank combined</span>
+            <span className="text-[9px] sm:text-[11px] text-slate-400 mt-0.5 truncate block">+ FD {formatINR(fdPortfolio.fdHeld)} = {formatINR(totalFundsWithFd)} total funds</span>
           </div>
         </div>
       </div>

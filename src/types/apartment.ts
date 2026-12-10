@@ -69,6 +69,10 @@ export interface ExpenseItem {
   salary_loan_deduction?: number;
   /** Borrower whose outstanding loan is reduced by the salary deduction. */
   salary_loan_borrower?: string;
+  /** Original expense id when an unpaid bill was carried into this cycle. */
+  carried_origin_id?: string;
+  /** Cycle the carried bill came from. */
+  carried_from?: string;
 }
 
 export interface InflowItem {
@@ -132,7 +136,7 @@ export interface CycleState {
 export interface CycleAuditEvent {
   id: string;
   month: string;
-  action: 'opened' | 'closed' | 'reopened' | 'legacy.initialized' | 'expense.created' | 'expense.updated' | 'expense.deleted' | 'inflow.created' | 'inflow.updated' | 'inflow.deleted' | 'transfer.created' | 'transfer.updated' | 'transfer.deleted' | 'payment.updated' | 'water.updated' | 'contact.saved' | 'contact.deleted' | 'config.created' | 'balance.adjusted' | 'arrears.updated' | 'loan.created' | 'loan.repayment' | 'loan.deleted' | 'loan.repayment.deleted';
+  action: 'opened' | 'closed' | 'reopened' | 'legacy.initialized' | 'expense.created' | 'expense.updated' | 'expense.deleted' | 'inflow.created' | 'inflow.updated' | 'inflow.deleted' | 'transfer.created' | 'transfer.updated' | 'transfer.deleted' | 'payment.updated' | 'water.updated' | 'contact.saved' | 'contact.deleted' | 'config.created' | 'balance.adjusted' | 'arrears.updated' | 'fd.created' | 'fd.interest' | 'fd.redeemed' | 'fd.updated' | 'fd.deleted' | 'loan.created' | 'loan.repayment' | 'loan.deleted' | 'loan.repayment.deleted';
   occurred_at: string;
   actor: string;
   reason?: string;
@@ -148,6 +152,30 @@ export interface BalanceTransfer {
   from: 'Cash' | 'Bank';
   to: 'Cash' | 'Bank';
   date: string;
+}
+
+export interface FixedDeposit {
+  id: string;
+  institution: string;
+  fd_number?: string;
+  principal_amount: number;
+  interest_rate: number;
+  start_date: string;
+  maturity_date: string;
+  payout_mode?: 'Cumulative' | 'Payout';
+  notes?: string;
+  status: 'Active' | 'Closed';
+  created_month_sheet: string;
+}
+
+/** Money moved between the society bank account and a fixed deposit. */
+export interface FdMovement {
+  id: string;
+  fd_id: string;
+  type: 'deposit' | 'interest' | 'redemption' | 'premature';
+  amount: number;
+  date: string;
+  notes?: string;
 }
 
 export interface MaintenanceStatement {
@@ -166,6 +194,7 @@ export interface MaintenanceStatement {
   bank_balance: number;
   total_balance: number;
   transfers?: BalanceTransfer[];
+  fd_movements?: FdMovement[];
   opening_dues?: Record<number, number>;
   legacy_previous_dues?: boolean;
   dues_list: { item: string; amount: number }[];
@@ -201,6 +230,7 @@ export interface ApartmentData {
   contacts: DirectoryContact[];
   billing_config_history: BillingConfigEntry[];
   staff_loans?: StaffLoan[];
+  fixed_deposits?: FixedDeposit[];
   cycle_audit?: CycleAuditEvent[];
   extracted_at: string;
 }

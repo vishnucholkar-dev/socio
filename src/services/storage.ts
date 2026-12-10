@@ -1,9 +1,9 @@
 import type {
   ApartmentData, BalanceTransfer, BillingConfigEntry, CycleAuditEvent, CycleState,
   DirectoryContact, ExpenseItem, InflowItem, MaintenanceStatement, PaymentChannel, PaymentMode, WaterStatement,
-  StaffLoan, LoanRepayment
+  StaffLoan, LoanRepayment, FixedDeposit, FdMovement
 } from '../types/apartment';
-import { calculateWaterBilling, computeDynamicStatementBalances } from './calculations';
+import { calculateWaterBilling, computeDynamicStatementBalances, computeFdPortfolio, isCarriedExpense, waterCostInputs } from './calculations';
 import seedData from '../data/apartment_seed.json';
 import { DEFAULT_CONTACTS } from '../data/default_contacts';
 import { DEFAULT_BILLING_CONFIG_HISTORY } from '../data/default_config';
@@ -81,6 +81,16 @@ function normalizeData(input: ApartmentData): { data: ApartmentData; changed: bo
   if (!Array.isArray(data.staff_loans)) {
     data.staff_loans = [];
     changed = true;
+  }
+  if (!Array.isArray(data.fixed_deposits)) {
+    data.fixed_deposits = [];
+    changed = true;
+  }
+  for (const statement of data.maintenance_statements) {
+    if (!Array.isArray(statement.fd_movements)) {
+      statement.fd_movements = [];
+      changed = true;
+    }
   }
   // Empty arrays are intentional user data (e.g. all contacts deleted), never replace them with defaults.
 
@@ -252,7 +262,7 @@ function normalizeData(input: ApartmentData): { data: ApartmentData; changed: bo
     const w = data.water_statements.find(ws => sameCalendarMonth(ws.sheet_name, m.sheet_name));
     if (w) {
       const slug = m.sheet_name.replace(/\s+/g, '-').toLowerCase();
-      const hasTankerExp = m.expenses.some(e => (e.category || '').toLowerCase().includes('tanker') || e.description.toLowerCase().includes('tanker'));
+      const hasTankerExp = m.expenses.some(e => !isCarriedExpense(e) && ((e.category || '').toLowerCase().includes('tanker') || e.description.toLowerCase().includes('tanker')));
       if (w.tanker_bill > 0 && !hasTankerExp) {
         m.expenses.push({
           id: `exp-tanker-${slug}`,
@@ -264,7 +274,7 @@ function normalizeData(input: ApartmentData): { data: ApartmentData; changed: bo
         });
         changed = true;
       }
-      const hasElecExp = m.expenses.some(e => (e.category || '').toLowerCase().includes('electric') || (e.category || '').toLowerCase().includes('power') || e.description.toLowerCase().includes('electric'));
+      const hasElecExp = m.expenses.some(e => !isCarriedExpense(e) && ((e.category || '').toLowerCase().includes('electric') || (e.category || '').toLowerCase().includes('power') || e.description.toLowerCase().includes('electric')));
       if (w.electricity_bill > 0 && !hasElecExp) {
         m.expenses.push({
           id: `exp-elec-${slug}`,
@@ -493,16 +503,12 @@ function syncExpensesToWater(data: ApartmentData, monthSheet: string): void {
   const w = data.water_statements.find(item => sameCalendarMonth(item.sheet_name, monthSheet));
   if (!m || !w) return;
 
-  const tankerExpenses = m.expenses.filter(e => (e.category || '').toLowerCase().includes('tanker') || e.description.toLowerCase().includes('tanker'));
-  const elecExpenses = m.expenses.filter(e => (e.category || '').toLowerCase().includes('electric') || (e.category || '').toLowerCase().includes('power') || e.description.toLowerCase().includes('electricity'));
+  const { tankerTotal: newTankerBill, electricityTotal: newElecBill } = waterCostInputs(m.expenses);
 
-  // In an open cycle where user manages expenses, explicitly sync to the exact sum of expenses
-  // If user deleted all tanker expenses, w.tanker_bill becomes 0; if deleted all elec, w.electricity_bill becomes 0.
-  const newTankerBill = money(tankerExpenses.reduce((sum, e) => sum + (e.amount || 0), 0));
-  const newElecBill = money(elecExpenses.reduce((sum, e) => sum + (e.amount || 0), 0));
-
-  w.tanker_bill = newTankerBill;
-  w.electricity_bill = newElecBill;
+  // In an open cycle where user manages expenses, explicitly sync to the exact sum of this cycle's own
+  // bills. Carried unpaid bills are excluded: they were already billed by the month that accrued them.
+  w.tanker_bill = money(newTankerBill);
+  w.electricity_bill = money(newElecBill);
 
   // Recalculate water billing
   const calculated = calculateWaterBilling({
@@ -1239,6 +1245,203 @@ export function setFlatArrears(month: string, flatNumber: number, arrearsAmount:
   return data;
 }
 
+/** Cash locked in a single FD = deposits minus redemptions. */
+function fdHeldFor(data: ApartmentData, fdId: string): number {
+  return computeFdPortfolio(data).byFd[fdId]?.held || 0;
+}
+
+function findFixedDeposit(data: ApartmentData, fdId: string): FixedDeposit {
+  const fd = (data.fixed_deposits || []).find(item => item.id === fdId);
+  if (!fd) throw new Error('Fixed deposit was not found; reload and try again.');
+  return fd;
+}
+
+function assertPositiveAmount(amount: number, label: string): number {
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error(`${label} must be a positive amount.`);
+  return money(amount);
+}
+
+function assertValidDates(startDate: string, maturityDate: string): void {
+  if (!startDate || !maturityDate) throw new Error('Both the FD start and maturity dates are required.');
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const maturity = new Date(`${maturityDate}T00:00:00Z`);
+  if (isNaN(start.getTime()) || isNaN(maturity.getTime())) throw new Error('FD dates must be valid calendar dates.');
+  if (maturity < start) throw new Error('The FD maturity date cannot be before its start date.');
+}
+
+export function addFixedDeposit(
+  month: string,
+  input: {
+    institution: string;
+    fd_number?: string;
+    principal_amount: number;
+    interest_rate?: number;
+    start_date: string;
+    maturity_date: string;
+    payout_mode?: 'Cumulative' | 'Payout';
+    notes?: string;
+  }
+): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  if (!input.institution?.trim()) throw new Error('The bank or institution name is required.');
+  const amount = assertPositiveAmount(input.principal_amount, 'FD principal');
+  const rate = input.interest_rate ?? 0;
+  if (!Number.isFinite(rate) || rate < 0) throw new Error('The FD interest rate must be zero or a positive number.');
+  assertValidDates(input.start_date, input.maturity_date);
+  assertDateInCycle(input.start_date, month);
+
+  const m = getMaintenance(data, month);
+  const available = computeDynamicStatementBalances(m).closingBank;
+  if (amount > available + 0.001) {
+    throw new Error(`The FD principal (${amount.toFixed(2)}) exceeds the available bank balance (${available.toFixed(2)}).`);
+  }
+
+  const fd: FixedDeposit = {
+    id: makeId('fd'),
+    institution: input.institution.trim(),
+    fd_number: input.fd_number?.trim() || undefined,
+    principal_amount: amount,
+    interest_rate: money(rate),
+    start_date: input.start_date,
+    maturity_date: input.maturity_date,
+    payout_mode: input.payout_mode,
+    notes: input.notes?.trim() || undefined,
+    status: 'Active',
+    created_month_sheet: month
+  };
+  data.fixed_deposits = data.fixed_deposits || [];
+  data.fixed_deposits.push(fd);
+
+  const movement: FdMovement = {
+    id: makeId('fdmv'),
+    fd_id: fd.id,
+    type: 'deposit',
+    amount,
+    date: input.start_date
+  };
+  m.fd_movements = m.fd_movements || [];
+  m.fd_movements.push(movement);
+  changeBalance(m, 'Bank', 0, amount);
+
+  audit(data, { month, action: 'fd.created', record_id: fd.id, after: { ...fd, movement: { ...movement } } });
+  persist(data);
+  return data;
+}
+
+export function recordFdInterest(month: string, fdId: string, amount: number, date: string, notes?: string): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  const fd = findFixedDeposit(data, fdId);
+  if (fd.status !== 'Active') throw new Error('Interest can only be recorded on an active FD.');
+  const value = assertPositiveAmount(amount, 'FD interest');
+  assertDateInCycle(date, month);
+
+  const m = getMaintenance(data, month);
+  const movement: FdMovement = { id: makeId('fdmv'), fd_id: fd.id, type: 'interest', amount: value, date, notes: notes?.trim() || undefined };
+  m.fd_movements = m.fd_movements || [];
+  m.fd_movements.push(movement);
+  changeBalance(m, 'Bank', value, 0);
+
+  audit(data, { month, action: 'fd.interest', record_id: fd.id, after: { ...movement } });
+  persist(data);
+  return data;
+}
+
+export function redeemFixedDeposit(
+  month: string,
+  fdId: string,
+  amount: number,
+  date: string,
+  kind: 'maturity' | 'premature' = 'maturity',
+  notes?: string
+): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  const fd = findFixedDeposit(data, fdId);
+  if (fd.status !== 'Active') throw new Error('This FD is already closed.');
+  const value = assertPositiveAmount(amount, 'FD redemption');
+  assertDateInCycle(date, month);
+
+  const held = fdHeldFor(data, fdId);
+  if (value > held + 0.001) throw new Error(`The redemption (${value.toFixed(2)}) exceeds the amount held in this FD (${held.toFixed(2)}).`);
+
+  const m = getMaintenance(data, month);
+  const movement: FdMovement = { id: makeId('fdmv'), fd_id: fd.id, type: kind === 'maturity' ? 'redemption' : 'premature', amount: value, date, notes: notes?.trim() || undefined };
+  m.fd_movements = m.fd_movements || [];
+  m.fd_movements.push(movement);
+  changeBalance(m, 'Bank', value, 0);
+  if (value >= held - 0.001) fd.status = 'Closed';
+
+  audit(data, { month, action: 'fd.redeemed', record_id: fd.id, after: { ...movement, amount_held: fdHeldFor(data, fdId), status: fd.status } });
+  persist(data);
+  return data;
+}
+
+export function updateFixedDeposit(
+  fdId: string,
+  patch: Partial<Pick<FixedDeposit, 'institution' | 'fd_number' | 'principal_amount' | 'interest_rate' | 'start_date' | 'maturity_date' | 'payout_mode' | 'notes'>>
+): ApartmentData {
+  const data = getApartmentData();
+  const fd = findFixedDeposit(data, fdId);
+  const before = { ...fd };
+  if (patch.institution !== undefined) {
+    if (!patch.institution.trim()) throw new Error('The bank or institution name is required.');
+    fd.institution = patch.institution.trim();
+  }
+  if (patch.fd_number !== undefined) fd.fd_number = patch.fd_number.trim() || undefined;
+  if (patch.interest_rate !== undefined) {
+    if (!Number.isFinite(patch.interest_rate) || patch.interest_rate < 0) throw new Error('The FD interest rate must be zero or a positive number.');
+    fd.interest_rate = money(patch.interest_rate);
+  }
+  if (patch.start_date !== undefined) fd.start_date = patch.start_date;
+  if (patch.maturity_date !== undefined) fd.maturity_date = patch.maturity_date;
+  assertValidDates(fd.start_date, fd.maturity_date);
+  if (patch.principal_amount !== undefined) {
+    const next = assertPositiveAmount(patch.principal_amount, 'FD principal');
+    if (Math.abs(next - fd.principal_amount) > 0.001) {
+      throw new Error('The principal cannot be changed after the FD is created. Delete the deposit entry and re-record it instead.');
+    }
+  }
+  if (patch.payout_mode !== undefined) fd.payout_mode = patch.payout_mode;
+  if (patch.notes !== undefined) fd.notes = patch.notes.trim() || undefined;
+
+  audit(data, { month: fd.created_month_sheet, action: 'fd.updated', record_id: fd.id, before: before as unknown as Record<string, unknown>, after: { ...fd } });
+  persist(data);
+  return data;
+}
+
+export function deleteFdMovement(month: string, movementId: string): ApartmentData {
+  const data = getApartmentData();
+  assertCycleOpen(data, month);
+  const m = getMaintenance(data, month);
+  const index = (m.fd_movements || []).findIndex(item => item.id === movementId);
+  if (index < 0) throw new Error('The fixed deposit movement was not found; reload and try again.');
+  const movement = m.fd_movements![index];
+  const fd = findFixedDeposit(data, movement.fd_id);
+  const before = { ...movement };
+
+  if (movement.type === 'deposit') changeBalance(m, 'Bank', movement.amount, 0);
+  else changeBalance(m, 'Bank', -movement.amount, 0);
+  m.fd_movements!.splice(index, 1);
+  if (fd.status === 'Closed' && fdHeldFor(data, fd.id) > 0.001) fd.status = 'Active';
+
+  audit(data, { month, action: 'fd.deleted', record_id: fd.id, before: before as unknown as Record<string, unknown>, after: { ...fd } });
+  persist(data);
+  return data;
+}
+
+export function deleteFixedDeposit(fdId: string): ApartmentData {
+  const data = getApartmentData();
+  const fd = findFixedDeposit(data, fdId);
+  const hasMovements = (data.maintenance_statements || []).some(statement => (statement.fd_movements || []).some(item => item.fd_id === fdId));
+  if (hasMovements) throw new Error('Delete the FD deposit and redemption entries before removing the FD record.');
+  data.fixed_deposits = (data.fixed_deposits || []).filter(item => item.id !== fdId);
+  audit(data, { month: fd.created_month_sheet, action: 'fd.deleted', record_id: fdId, before: fd as unknown as Record<string, unknown> });
+  persist(data);
+  return data;
+}
+
 export function saveSingleFlatWaterReading(
   monthSheet: string,
   flatNumber: number,
@@ -1420,6 +1623,14 @@ function validateLedgerForClose(data: ApartmentData, month: string, m: Maintenan
   for (const transfer of m.transfers || []) {
     if (!finite(transfer.amount) || transfer.amount <= 0 || (transfer.from !== 'Cash' && transfer.from !== 'Bank') || (transfer.to !== 'Cash' && transfer.to !== 'Bank') || transfer.from === transfer.to) problems.push('A transfer has invalid amount or account channels.');
   }
+  for (const movement of m.fd_movements || []) {
+    if (!finite(movement.amount) || movement.amount <= 0) problems.push('A fixed deposit movement has a missing or invalid amount.');
+    if (!['deposit', 'interest', 'redemption', 'premature'].includes(movement.type)) problems.push('A fixed deposit movement has an unsupported type.');
+    if (!movement.fd_id || !(data.fixed_deposits || []).some(fd => fd.id === movement.fd_id)) problems.push('A fixed deposit movement references an unknown FD.');
+    if (movement.date && canonicalMonthLabel(movement.date) !== canonicalMonthLabel(m.sheet_name)) {
+      problems.push(`A fixed deposit movement dated ${movement.date} does not belong to ${m.sheet_name}.`);
+    }
+  }
   return problems;
 }
 
@@ -1434,9 +1645,22 @@ function roundedLedgerBalance(m: MaintenanceStatement, channel: 'Cash' | 'Bank')
     return paymentChannel === channel ? sum + flat.paid : sum;
   }, 0);
   const inflows = m.inflows.reduce((sum, item) => sum + ((item.type || 'Cash') === channel ? item.amount : 0), 0);
-  const expenses = m.expenses.reduce((sum, item) => sum + ((item.type || 'Cash') === channel ? item.amount : 0), 0);
+  // Only settled expenses move money. Billed rows stay as accrued liabilities until marked paid, and a
+  // payroll loan deduction is counted as a matching recovery inflow so gross salary remains visible.
+  const expenses = m.expenses.reduce((sum, item) => {
+    if ((item.status || 'Paid') === 'Billed') return sum;
+    return (item.type || 'Cash') === channel ? sum + item.amount : sum;
+  }, 0);
+  const salaryRecoveries = m.expenses.reduce((sum, item) => {
+    if ((item.status || 'Paid') === 'Billed') return sum;
+    return (item.type || 'Cash') === channel ? sum + (item.salary_loan_deduction || 0) : sum;
+  }, 0);
   const transfers = (m.transfers || []).reduce((sum, item) => sum + (item.to === channel ? item.amount : 0) - (item.from === channel ? item.amount : 0), 0);
-  return money(opening + receipts + inflows - expenses + transfers);
+  // Fixed deposits only move money through the bank account.
+  const fdMovements = channel === 'Bank'
+    ? (m.fd_movements || []).reduce((sum, item) => sum + (item.type === 'deposit' ? -item.amount : item.amount), 0)
+    : 0;
+  return money(opening + receipts + inflows + salaryRecoveries - expenses + transfers + fdMovements);
 }
 
 export function closeCycle(month: string, discrepancyReason = ''): ApartmentData {
@@ -1490,6 +1714,32 @@ export function closeCycle(month: string, discrepancyReason = ''): ApartmentData
 
   persist(data);
   return data;
+}
+
+/**
+ * Unpaid (Billed) bills follow the money: they move into the newly opened cycle as accrued
+ * liabilities so they can still be settled there, while the cycle that accrued them keeps its record.
+ */
+function carryForwardBilledExpenses(data: ApartmentData, previous: MaintenanceStatement, nextMonth: string): void {
+  const next = data.maintenance_statements.find(item => sameCalendarMonth(item.sheet_name, nextMonth));
+  if (!next) return;
+  next.expenses = next.expenses || [];
+  const known = new Set(next.expenses.map(item => item.carried_origin_id).filter(Boolean) as string[]);
+  const carried: ExpenseItem[] = [];
+  for (const expense of previous.expenses || []) {
+    if ((expense.status || 'Paid') !== 'Billed') continue;
+    const originId = expense.carried_origin_id || expense.id;
+    if (!originId || known.has(originId)) continue;
+    known.add(originId);
+    carried.push({
+      ...expense,
+      id: makeId('exp'),
+      status: 'Billed',
+      carried_origin_id: originId,
+      carried_from: previous.sheet_name
+    });
+  }
+  if (carried.length) next.expenses.push(...carried);
 }
 
 function performRollover(data: ApartmentData, previousMonth: string, nextMonth: string): void {
@@ -1588,6 +1838,8 @@ function performRollover(data: ApartmentData, previousMonth: string, nextMonth: 
     data.water_statements.unshift(newWater);
     data.cycles![nextMonth] = { status: 'open', opened_at: now() };
   }
+
+  carryForwardBilledExpenses(data, previousMaintenance, nextMonth);
 
   audit(data, {
     month: nextMonth,

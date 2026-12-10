@@ -21,6 +21,11 @@ import {
   addLoanRepayment,
   deleteLoanRepayment,
   deleteStaffLoan,
+  addFixedDeposit,
+  recordFdInterest,
+  redeemFixedDeposit,
+  deleteFdMovement,
+  deleteFixedDeposit,
   saveWaterStatement,
   saveSingleFlatWaterReading,
   closeCycle,
@@ -157,6 +162,12 @@ export const App: React.FC = () => {
   const handleDeleteLoanRepayment = (loanId: string, repaymentId: string) => runAction(() => deleteLoanRepayment(loanId, repaymentId));
   const handleDeleteStaffLoan = (loanId: string) => runAction(() => deleteStaffLoan(loanId));
 
+  const handleAddFixedDeposit = (month: string, input: Parameters<typeof addFixedDeposit>[1]) => runAction(() => addFixedDeposit(month, input));
+  const handleRecordFdInterest = (month: string, fdId: string, amount: number, date: string, notes?: string) => runAction(() => recordFdInterest(month, fdId, amount, date, notes));
+  const handleRedeemFixedDeposit = (month: string, fdId: string, amount: number, date: string, kind: 'maturity' | 'premature', notes?: string) => runAction(() => redeemFixedDeposit(month, fdId, amount, date, kind, notes));
+  const handleDeleteFdMovement = (month: string, movementId: string) => runAction(() => deleteFdMovement(month, movementId));
+  const handleDeleteFixedDeposit = (fdId: string) => runAction(() => deleteFixedDeposit(fdId));
+
   const handleSaveWaterStatement = (statement: WaterStatement) => runAction(() => saveWaterStatement(statement));
   const handleSaveSingleReading = (monthSheet: string, flatNumber: number, closingReading: number) =>
     runAction(() => saveSingleFlatWaterReading(monthSheet, flatNumber, closingReading));
@@ -274,6 +285,7 @@ export const App: React.FC = () => {
           <ExpensesModule
             currentRole={currentRole}
             selectedMonth={selectedMonth}
+            data={data}
             allMaintenanceStatements={data.maintenance_statements}
             staffLoans={data.staff_loans || []}
             onAddExpense={handleAddExpense}
@@ -292,6 +304,11 @@ export const App: React.FC = () => {
             onAddLoanRepayment={handleAddLoanRepayment}
             onDeleteLoanRepayment={handleDeleteLoanRepayment}
             onDeleteStaffLoan={handleDeleteStaffLoan}
+            onAddFixedDeposit={handleAddFixedDeposit}
+            onRecordFdInterest={handleRecordFdInterest}
+            onRedeemFixedDeposit={handleRedeemFixedDeposit}
+            onDeleteFdMovement={handleDeleteFdMovement}
+            onDeleteFixedDeposit={handleDeleteFixedDeposit}
             cycleStatus={selectedCycleStatus}
             openCycles={availableMonths.filter(m => data.cycles?.[m]?.status === 'open')}
             onOpenCycle={handleOpenCycle}
@@ -346,6 +363,7 @@ export const App: React.FC = () => {
                 allMaintenanceStatements={data.maintenance_statements}
                 allWaterStatements={data.water_statements}
                 staffLoans={data.staff_loans || []}
+                fixedDeposits={data.fixed_deposits || []}
                 onSelectMonth={setSelectedMonth}
               />
             ) : (

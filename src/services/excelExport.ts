@@ -37,6 +37,11 @@ export function exportAnnualExcelClient(data: ApartmentData, targetYear: number)
       const netCashPaid = exp.status === 'Billed' ? '' : Math.max(0, exp.amount - deduction);
       s1Rows.push(`${m.sheet_name}\tEXPENSE\t${exp.category || 'Expense'}\t${exp.description}\t${exp.type || 'Cash'}\t${exp.status || 'Paid'}\t${exp.amount}\t${exp.date || ''}\t${exp.salary_loan_borrower || ''}\t${deduction || ''}\t${netCashPaid}`);
     }
+    for (const movement of m.fd_movements || []) {
+      const fd = (data.fixed_deposits || []).find(item => item.id === movement.fd_id);
+      const entryType = movement.type === 'deposit' ? 'FD DEPOSIT' : movement.type === 'interest' ? 'FD INTEREST' : 'FD REDEMPTION';
+      s1Rows.push(`${m.sheet_name}\t${entryType}\tFixed Deposit\t${fd?.institution || 'FD'} ${fd?.fd_number || ''}`.trimEnd() + `\tBank\t${movement.type === 'deposit' ? 'Invested' : 'Received'}\t${movement.amount}\t${movement.date || ''}\t\t\t`);
+    }
   }
 
   // Build Sheet 2: Water & Flat Collections

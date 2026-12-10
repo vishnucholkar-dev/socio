@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
-import { MaintenanceStatement, WaterStatement, StaffLoan } from '../types/apartment';
+import { MaintenanceStatement, WaterStatement, StaffLoan, FixedDeposit } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, computeDynamicStatementBalances, sortFlatsBySequence } from '../services/calculations';
+import { formatINR, computeDynamicStatementBalances, fdRowsForStatement, sortFlatsBySequence } from '../services/calculations';
+import type { FdActiveEntry } from '../services/calculations';
 
 interface MonthlyStatementPdfExportProps {
   statement: MaintenanceStatement;
   waterStatement?: WaterStatement;
   sequence?: 'riser' | 'ascending';
   staffLoans?: StaffLoan[];
+  fixedDeposits?: FixedDeposit[];
+  fdActive?: FdActiveEntry[];
+  fdHeld?: number;
   onClose: () => void;
 }
 
@@ -16,6 +20,9 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
   waterStatement,
   sequence = 'riser',
   staffLoans = [],
+  fixedDeposits = [],
+  fdActive = [],
+  fdHeld = 0,
   onClose
 }) => {
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('landscape');
@@ -56,6 +63,12 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
   const totalBankIn = dynamic.totalBankInflows;
   const totalReceiptsAndInflows = dynamic.totalReceiptsAndInflows;
 
+  const fdRows = fdRowsForStatement(statement, fixedDeposits);
+  const fdDepositTotal = fdRows.outflows.reduce((sum, row) => sum + row.amount, 0);
+  const fdCreditTotal = fdRows.inflows.reduce((sum, row) => sum + row.amount, 0);
+  const bankInflowsDisplay = totalBankIn + fdCreditTotal;
+  const totalOutflowsDisplay = totalPaidExpenses + fdDepositTotal;
+
   // Sort flats according to selected sequence (Vertical Riser by default)
   const sortedFlats = sortFlatsBySequence([...statement.flats], sequence);
 
@@ -88,16 +101,48 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: center; color: #64748b; font-size: 7pt;">${e.type || 'Cash'}</td>
         <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #0f172a; font-family: monospace;">₹${e.amount.toLocaleString('en-IN')}</td>
       </tr>
-      ${(e.salary_loan_deduction || 0) > 0 ? `
-        <tr style="background: #eef2ff;">
-          <td style="padding: 2px 6px 2px 12px; border: 1px solid #e2e8f0; color: #3730a3; font-size: 6.5pt;">Loan recovered from ${e.salary_loan_borrower || 'staff'} salary (non-cash)</td>
-          <td style="padding: 2px 6px; border: 1px solid #e2e8f0; text-align: center; color: #4338ca; font-size: 6.5pt;">Set-off</td>
-          <td style="padding: 2px 6px; border: 1px solid #e2e8f0; text-align: right; color: #3730a3; font-family: monospace;">−₹${e.salary_loan_deduction.toLocaleString('en-IN')}</td>
-        </tr>
-      ` : ''}
-    `).join('') : `
+    `).join('') : (fdRows.outflows.length === 0 ? `
       <tr>
         <td colspan="3" style="padding: 6px; text-align: center; color: #94a3b8; font-size: 7pt;">No paid outflows recorded</td>
+      </tr>
+    ` : '');
+
+    const fdOutflowRows = fdRows.outflows.map(row => `
+      <tr>
+        <td style="padding: 3px 6px; border: 1px solid #e2e8f0; font-weight: 500; color: #312e81;">${row.label}
+          <div style="font-size: 6pt; color: #4338ca;">Fixed deposit • ${row.date} • bank investment, not an operating expense</div>
+        </td>
+        <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: center; color: #4338ca; font-size: 7pt;">Bank</td>
+        <td style="padding: 3px 6px; border: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #312e81; font-family: monospace;">₹${row.amount.toLocaleString('en-IN')}</td>
+      </tr>
+    `).join('');
+
+    const fdInflowRows = fdRows.inflows.map(row => `
+      <tr>
+        <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; color: #312e81;">${row.label}
+          <div style="font-size: 6pt; color: #4338ca;">Fixed deposit • ${row.date} • ${row.kind === 'redemption' ? 'principal returned, not a collection' : 'not a collection'}</div>
+        </td>
+        <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 600; color: #312e81;">₹${row.amount.toLocaleString('en-IN')}</td>
+      </tr>
+    `).join('');
+
+    const outflowTotalsHtml = fdDepositTotal > 0 ? `
+      <tr style="background: #f8fafc; font-weight: 700;">
+        <td colspan="2" style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #334155;">Operating Expenses</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #334155;">₹${totalPaidExpenses.toLocaleString('en-IN')}</td>
+      </tr>
+      <tr style="background: #eef2ff; font-weight: 700;">
+        <td colspan="2" style="padding: 3px 6px; border: 1px solid #c7d2fe; color: #3730a3;">FD Investment (deposits)</td>
+        <td style="padding: 3px 6px; border: 1px solid #c7d2fe; text-align: right; font-family: monospace; color: #3730a3;">₹${fdDepositTotal.toLocaleString('en-IN')}</td>
+      </tr>
+      <tr style="background: #fff1f2; font-weight: 800;">
+        <td colspan="2" style="padding: 3px 6px; border: 1px solid #fecdd3; color: #881337; text-transform: uppercase; font-size: 6.5pt;">Total Outflows</td>
+        <td style="padding: 3px 6px; border: 1px solid #fecdd3; text-align: right; font-family: monospace; color: #881337;">₹${totalOutflowsDisplay.toLocaleString('en-IN')}</td>
+      </tr>
+    ` : `
+      <tr style="background: #fff1f2; font-weight: 800;">
+        <td colspan="2" style="padding: 3px 6px; border: 1px solid #fecdd3; color: #881337; text-transform: uppercase; font-size: 6.5pt;">Total Paid Outflows</td>
+        <td style="padding: 3px 6px; border: 1px solid #fecdd3; text-align: right; font-family: monospace; color: #881337;">₹${totalPaidExpenses.toLocaleString('en-IN')}</td>
       </tr>
     `;
 
@@ -110,7 +155,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         <div style="font-size: 6.5pt; color: #92400e;">
           ${billedExpenses.map(be => `
             <div style="display: flex; justify-content: space-between; padding: 1px 0;">
-              <span>• ${be.description}</span>
+              <span>• ${be.description}${be.carried_from ? ` (brought forward from ${be.carried_from})` : ''}</span>
               <span style="font-family: monospace; font-weight: 700;">₹${be.amount.toLocaleString('en-IN')}</span>
             </div>
           `).join('')}
@@ -133,6 +178,14 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
         <tr>
           <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; color: #475569;">${i.description}</td>
           <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 600;">₹${i.amount.toLocaleString('en-IN')}</td>
+        </tr>
+      `).join('')}
+      ${dynamic.salaryRecoveryRows.filter(row => row.channel === 'Cash').map(row => `
+        <tr>
+          <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; color: #312e81;">${row.description}
+            <div style="font-size: 6pt; color: #4338ca;">Payroll recovery${row.date ? ` • ${row.date}` : ''} • offsets the salary paid, not a flat collection</div>
+          </td>
+          <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 600; color: #312e81;">₹${row.amount.toLocaleString('en-IN')}</td>
         </tr>
       `).join('')}
       <tr style="background: #f0fdf4; font-weight: 700;">
@@ -158,14 +211,28 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
           <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 600;">₹${i.amount.toLocaleString('en-IN')}</td>
         </tr>
       `).join('')}
+      ${fdInflowRows}
+      ${dynamic.salaryRecoveryRows.filter(row => row.channel === 'Bank').map(row => `
+        <tr>
+          <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; color: #312e81;">${row.description}
+            <div style="font-size: 6pt; color: #4338ca;">Payroll recovery${row.date ? ` • ${row.date}` : ''} • offsets the salary paid</div>
+          </td>
+          <td style="padding: 2.5px 6px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-weight: 600; color: #312e81;">₹${row.amount.toLocaleString('en-IN')}</td>
+        </tr>
+      `).join('')}
       <tr style="background: #eff6ff; font-weight: 700;">
         <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #1e40af;">Total Bank Inflows</td>
-        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #1e40af;">₹${totalBankIn.toLocaleString('en-IN')}</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #1e40af;">₹${bankInflowsDisplay.toLocaleString('en-IN')}</td>
       </tr>
       <tr style="background: #f1f5f9; font-weight: 800;">
         <td style="padding: 3px 6px; border: 1px solid #cbd5e1; color: #0f172a;">Total Available Bank Funds</td>
-        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #0f172a;">₹${((statement.bank_opening ?? 0) + totalBankIn).toLocaleString('en-IN')}</td>
+        <td style="padding: 3px 6px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; color: #0f172a;">₹${((statement.bank_opening ?? 0) + bankInflowsDisplay).toLocaleString('en-IN')}</td>
       </tr>
+      ${fdCreditTotal > 0 ? `
+        <tr>
+          <td colspan="2" style="padding: 2px 6px; font-size: 6pt; color: #4338ca; border: 1px solid #e2e8f0;">Includes ₹${fdCreditTotal.toLocaleString('en-IN')} of FD interest and returned principal — excluded from maintenance collections.</td>
+        </tr>
+      ` : ''}
     `;
 
     const flatColumnsHtml = `
@@ -201,8 +268,45 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
       </div>
     `;
 
-    const staffLoansHtml = relevantLoans.length ? `
-      <div style="margin-top: 6px; margin-bottom: 6px; padding: 4px 6px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 5px;">
+    const activeFds = fdActive;
+    const fdHtml = activeFds.length ? `
+      <div style="margin-top: 6px; margin-bottom: 6px; padding: 4px 6px; border: 1px solid #c7d2fe; background: #eef2ff; border-radius: 5px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
+          <strong style="color: #3730a3; font-size: 7pt; text-transform: uppercase;">Active Fixed Deposits</strong>
+          <span style="font-size: 6pt; color: #4338ca; font-weight: 700;">Held ₹${Math.round(fdHeld).toLocaleString('en-IN')}</span>
+        </div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 6.5pt;">
+          <thead>
+            <tr style="background: #e0e7ff; color: #3730a3; text-transform: uppercase; font-size: 5.8pt;">
+              <th style="padding: 2px 4px; text-align: left; border: 1px solid #c7d2fe;">Institution</th>
+              <th style="padding: 2px 4px; text-align: left; border: 1px solid #c7d2fe;">FD No.</th>
+              <th style="padding: 2px 4px; text-align: right; border: 1px solid #c7d2fe;">Principal</th>
+              <th style="padding: 2px 4px; text-align: right; border: 1px solid #c7d2fe;">Rate</th>
+              <th style="padding: 2px 4px; text-align: center; border: 1px solid #c7d2fe;">Maturity</th>
+              <th style="padding: 2px 4px; text-align: right; border: 1px solid #c7d2fe;">Held</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${activeFds.map(entry => {
+              const fd = entry.fd;
+              const held = Math.round(entry.held);
+              return `
+                <tr style="background: #ffffff;">
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; font-weight: 700; color: #0f172a;">${fd.institution}</td>
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; color: #475569;">${fd.fd_number || '—'}</td>
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; text-align: right; font-family: monospace;">₹${Math.round(fd.principal_amount).toLocaleString('en-IN')}</td>
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; text-align: right;">${fd.interest_rate}%</td>
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; text-align: center;">${fd.maturity_date}</td>
+                  <td style="padding: 2px 4px; border: 1px solid #c7d2fe; text-align: right; font-family: monospace; font-weight: 800; color: #3730a3;">₹${held.toLocaleString('en-IN')}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    ` : '';
+
+    const staffLoansHtml = relevantLoans.length ? `      <div style="margin-top: 6px; margin-bottom: 6px; padding: 4px 6px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 5px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
           <strong style="color: #1e3a8a; font-size: 7pt; text-transform: uppercase;">Staff Loan & Advance Ledger</strong>
           <span style="font-size: 6pt; color: #1e40af; font-weight: 700;">${relevantLoans.length} Staff Loan Account(s)</span>
@@ -320,10 +424,10 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
             margin-top: 1px;
           }
 
-          /* 3 Key Balances Banner */
+          /* 4 Key Balances Banner */
           .balances-grid {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: repeat(4, 1fr);
             gap: 8px;
             background: #f8fafc;
             border: 1px solid #e2e8f0;
@@ -468,19 +572,23 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
           <div class="sub">Maintenance Statement for the Month of <strong>${statement.title || statement.sheet_name}</strong></div>
         </div>
 
-        <!-- 3 Key Balances Banner -->
+        <!-- 4 Key Balances Banner -->
         <div class="balances-grid">
           <div>
             <div class="b-label">Cash in Hand</div>
             <div class="b-val" style="color: ${dynamic.closingCash < 0 ? '#e11d48' : '#059669'};">₹${dynamic.closingCash.toLocaleString('en-IN')}</div>
           </div>
-          <div style="border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1;">
+          <div style="border-left: 1px solid #cbd5e1;">
             <div class="b-label">Bank Balance</div>
             <div class="b-val" style="color: #2563eb;">₹${dynamic.closingBank.toLocaleString('en-IN')}</div>
           </div>
-          <div>
+          <div style="border-left: 1px solid #cbd5e1;">
             <div class="b-label">Total Liquid Funds</div>
             <div class="b-val" style="color: #7c3aed;">₹${dynamic.totalLiquidFunds.toLocaleString('en-IN')}</div>
+          </div>
+          <div style="border-left: 1px solid #cbd5e1;">
+            <div class="b-label">FD Held</div>
+            <div class="b-val" style="color: #4338ca;">₹${Math.round(fdHeld).toLocaleString('en-IN')}</div>
           </div>
         </div>
 
@@ -541,10 +649,8 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
               </thead>
               <tbody>
                 ${paidExpensesRows}
-                <tr style="background: #fff1f2; font-weight: 800;">
-                  <td colspan="2" style="padding: 3px 6px; border: 1px solid #fecdd3; color: #881337; text-transform: uppercase; font-size: 6.5pt;">Total Paid Outflows</td>
-                  <td style="padding: 3px 6px; border: 1px solid #fecdd3; text-align: right; font-family: monospace; color: #881337;">₹${totalPaidExpenses.toLocaleString('en-IN')}</td>
-                </tr>
+                ${fdOutflowRows}
+                ${outflowTotalsHtml}
               </tbody>
             </table>
 
@@ -586,6 +692,9 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
 
           <!-- Staff Loan & Advance Ledger -->
           ${staffLoansHtml}
+
+          <!-- Active Fixed Deposits -->
+          ${fdHtml}
 
           <!-- 32 Flats Cards Grid (4 Vertical Columns) -->
           ${flatColumnsHtml}
@@ -707,19 +816,23 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
           </p>
         </div>
 
-        {/* 3 Key Balances Banner */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+        {/* 4 Key Balances Banner */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
           <div className="text-center p-3">
             <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand</span>
-            <p className="text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
+            <p className="text-xl sm:text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
           </div>
-          <div className="text-center p-3 border-y sm:border-y-0 sm:border-x border-slate-200">
+          <div className="text-center p-3">
             <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance</span>
-            <p className="text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
+            <p className="text-xl sm:text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
           </div>
           <div className="text-center p-3">
             <span className="text-xs font-semibold text-purple-600 uppercase">Total Liquid Funds</span>
-            <p className="text-2xl font-black text-purple-700 mt-1">{formatINR(dynamic.totalLiquidFunds)}</p>
+            <p className="text-xl sm:text-2xl font-black text-purple-700 mt-1">{formatINR(dynamic.totalLiquidFunds)}</p>
+          </div>
+          <div className="text-center p-3">
+            <span className="text-xs font-semibold text-indigo-600 uppercase">FD Held</span>
+            <p className="text-xl sm:text-2xl font-black text-indigo-700 mt-1">{formatINR(fdHeld)}</p>
           </div>
         </div>
 
@@ -761,6 +874,15 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                         <td className="py-1.5 text-right font-mono font-semibold">{formatINR(item.amount)}</td>
                       </tr>
                     ))}
+                    {dynamic.salaryRecoveryRows.filter(row => row.channel === 'Cash').map(row => (
+                      <tr key={row.id}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.description}
+                          <span className="text-[10px] text-indigo-600 block">Payroll recovery{row.date ? ` • ${row.date}` : ''} • offsets the salary paid</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
                     <tr className="bg-emerald-50/50 font-bold">
                       <td className="py-1.5 px-2 text-emerald-900">Total Cash Received</td>
                       <td className="py-1.5 px-2 text-right font-mono text-emerald-900">
@@ -794,18 +916,43 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                         <td className="py-1.5 text-right font-mono font-semibold">{formatINR(item.amount)}</td>
                       </tr>
                     ))}
+                    {fdRows.inflows.map(row => (
+                      <tr key={`fd-in-${row.id}`}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.label}
+                          <span className="text-[10px] text-indigo-600 block">Fixed deposit • {row.date}{row.kind === 'redemption' ? ' • principal returned' : ' • not a collection'}</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
+                    {dynamic.salaryRecoveryRows.filter(row => row.channel === 'Bank').map(row => (
+                      <tr key={row.id}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.description}
+                          <span className="text-[10px] text-indigo-600 block">Payroll recovery{row.date ? ` • ${row.date}` : ''} • offsets the salary paid</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
                     <tr className="bg-blue-50/50 font-bold">
                       <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows</td>
                       <td className="py-1.5 px-2 text-right font-mono text-blue-900">
-                        {formatINR(totalBankIn)}
+                        {formatINR(bankInflowsDisplay)}
                       </td>
                     </tr>
                     <tr className="bg-slate-100 font-extrabold border-t border-slate-300">
                       <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds</td>
                       <td className="py-1.5 px-2 text-right font-mono text-slate-900">
-                        {formatINR((statement.bank_opening ?? 0) + totalBankIn)}
+                        {formatINR((statement.bank_opening ?? 0) + bankInflowsDisplay)}
                       </td>
                     </tr>
+                    {fdCreditTotal > 0 && (
+                      <tr>
+                        <td colSpan={2} className="py-1 text-[10px] text-indigo-700">
+                          Includes {formatINR(fdCreditTotal)} of FD interest and returned principal — excluded from maintenance collections.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -843,26 +990,53 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                       </tr>
                       {(exp.salary_loan_deduction || 0) > 0 && (
                         <tr className="bg-indigo-50/50">
-                          <td className="py-1 text-indigo-800 text-[10px] pl-3">Loan recovered from {exp.salary_loan_borrower || 'staff'} salary (non-cash)</td>
-                          <td className="py-1 text-center text-[9px] text-indigo-600">Set-off</td>
-                          <td className="py-1 text-right font-mono font-semibold text-indigo-800">−{formatINR(exp.salary_loan_deduction)}</td>
+                          <td className="py-1 text-indigo-800 text-[10px] pl-3">₹{formatINR(exp.salary_loan_deduction)} recovered from {exp.salary_loan_borrower || 'staff'} salary — shown as an inflow</td>
+                          <td className="py-1 text-center text-[9px] text-indigo-600">Payroll</td>
+                          <td className="py-1 text-right font-mono text-[10px] text-indigo-700">see inflows</td>
                         </tr>
                       )}
                     </React.Fragment>
                   ))}
-                  {paidExpenses.length === 0 && (
+                  {paidExpenses.length === 0 && fdRows.outflows.length === 0 && (
                     <tr>
                       <td colSpan={3} className="py-3 text-center text-slate-400">No paid outflows recorded</td>
                     </tr>
                   )}
-                  <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
-                    <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
-                      Total Paid Outflows
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
-                      {formatINR(totalPaidExpenses)}
-                    </td>
-                  </tr>
+                  {fdRows.outflows.map(row => (
+                    <tr key={`fd-out-${row.id}`}>
+                      <td className="py-1.5 text-slate-700 font-medium">
+                        {row.label}
+                        <span className="text-[10px] text-indigo-600 block">Fixed deposit • {row.date} • bank investment, not an operating expense</span>
+                      </td>
+                      <td className="py-1.5 text-center"><span className="text-[10px] font-bold text-indigo-500">Bank</span></td>
+                      <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                    </tr>
+                  ))}
+                  {fdDepositTotal > 0 ? (
+                    <>
+                      <tr className="bg-slate-50 font-bold">
+                        <td colSpan={2} className="py-1.5 px-2 text-slate-700">Operating Expenses</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-slate-800">{formatINR(totalPaidExpenses)}</td>
+                      </tr>
+                      <tr className="bg-indigo-50/60 font-bold">
+                        <td colSpan={2} className="py-1.5 px-2 text-indigo-900">FD Investment (deposits)</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-indigo-900">{formatINR(fdDepositTotal)}</td>
+                      </tr>
+                      <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
+                        <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">Total Outflows</td>
+                        <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">{formatINR(totalOutflowsDisplay)}</td>
+                      </tr>
+                    </>
+                  ) : (
+                    <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
+                      <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
+                        Total Paid Outflows
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
+                        {formatINR(totalPaidExpenses)}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
 
@@ -879,7 +1053,7 @@ export const MonthlyStatementPdfExport: React.FC<MonthlyStatementPdfExportProps>
                   <div className="space-y-1">
                     {billedExpenses.map((be, i) => (
                       <div key={i} className="flex justify-between text-[11px] text-amber-800">
-                        <span>• {be.description}</span>
+                        <span>• {be.description}{be.carried_from ? ` (brought forward from ${be.carried_from})` : ''}</span>
                         <span className="font-mono font-bold">{formatINR(be.amount)}</span>
                       </div>
                     ))}

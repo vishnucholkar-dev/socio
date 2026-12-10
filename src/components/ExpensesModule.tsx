@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { MaintenanceStatement, ExpenseItem, UserRole, CycleStatus, InflowItem, BalanceTransfer, StaffLoan, LoanRepayment } from '../types/apartment';
+import { ApartmentData, MaintenanceStatement, ExpenseItem, UserRole, CycleStatus, InflowItem, BalanceTransfer, StaffLoan, LoanRepayment } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, computeDynamicStatementBalances, entryDateForCycle, todayISODate } from '../services/calculations';
+import { formatINR, computeDynamicStatementBalances, entryDateForCycle, todayISODate, fdRowsForStatement } from '../services/calculations';
+import type { FdRow } from '../services/calculations';
 import { DollarSign, Wallet, CreditCard, Plus, Search, AlertCircle, CheckCircle2, TrendingUp } from './Icons';
+import { FixedDepositsPanel } from './FixedDepositsPanel';
 
 interface ExpensesModuleProps {
   currentRole: UserRole;
   selectedMonth: string;
+  data: ApartmentData;
   allMaintenanceStatements: MaintenanceStatement[];
   staffLoans?: StaffLoan[];
   onAddExpense: (monthSheet: string, expense: ExpenseItem) => boolean;
@@ -25,6 +28,11 @@ interface ExpensesModuleProps {
   onAddLoanRepayment?: (loanId: string, repayment: Omit<LoanRepayment, 'id'>) => boolean;
   onDeleteLoanRepayment?: (loanId: string, repaymentId: string) => boolean;
   onDeleteStaffLoan?: (loanId: string) => boolean;
+  onAddFixedDeposit?: (month: string, input: { institution: string; fd_number?: string; principal_amount: number; interest_rate: number; start_date: string; maturity_date: string; payout_mode?: 'Cumulative' | 'Payout'; notes?: string }) => boolean;
+  onRecordFdInterest?: (month: string, fdId: string, amount: number, date: string, notes?: string) => boolean;
+  onRedeemFixedDeposit?: (month: string, fdId: string, amount: number, date: string, kind: 'maturity' | 'premature', notes?: string) => boolean;
+  onDeleteFdMovement?: (month: string, movementId: string) => boolean;
+  onDeleteFixedDeposit?: (fdId: string) => boolean;
   cycleStatus?: CycleStatus;
   openCycles?: string[];
   onOpenCycle?: (month: string) => void;
@@ -79,6 +87,7 @@ function getLastOfMonth(monthLabel: string): string {
 export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   currentRole,
   selectedMonth,
+  data,
   allMaintenanceStatements,
   staffLoans = [],
   onAddExpense,
@@ -97,6 +106,11 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   onAddLoanRepayment,
   onDeleteLoanRepayment,
   onDeleteStaffLoan,
+  onAddFixedDeposit,
+  onRecordFdInterest,
+  onRedeemFixedDeposit,
+  onDeleteFdMovement,
+  onDeleteFixedDeposit,
   cycleStatus = 'legacy-closed',
   openCycles,
   onOpenCycle,
@@ -106,9 +120,17 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
   const currentStatement = matchingStatements.length === 1 ? matchingStatements[0] : undefined;
   const canEdit = currentRole === 'admin' && cycleStatus === 'open' && matchingStatements.length === 1;
 
-  const [activeTab, setActiveTab] = useState<'all' | 'Cash' | 'Bank' | 'loans'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'Cash' | 'Bank' | 'loans' | 'fd'>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // FD movements are shown read-only here; they are managed from the FD panel.
+  const fdViewRows = currentStatement ? fdRowsForStatement(currentStatement, data.fixed_deposits) : { outflows: [] as FdRow[], inflows: [] as FdRow[] };
+  const fdRowsVisible = activeTab === 'all' || activeTab === 'Bank';
+  const matchesFdSearch = (row: FdRow) =>
+    !searchQuery.trim() || `${row.label} ${row.institution} ${row.fd_number || ''}`.toLowerCase().includes(searchQuery.trim().toLowerCase());
+  const fdOutflowRows = fdRowsVisible ? fdViewRows.outflows.filter(matchesFdSearch) : [];
+  const fdInflowRows = fdRowsVisible ? fdViewRows.inflows.filter(matchesFdSearch) : [];
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
@@ -655,7 +677,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
       </div>
 
       {/* Top Expense Categories Breakdown */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+      {activeTab !== 'fd' && (<div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
         <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-3">
           Spending by Category • {currentStatement.title || currentStatement.sheet_name}
         </h3>
@@ -677,56 +699,81 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
               </button>
             ))}
         </div>
-      </div>
+      </div>)}
 
       {/* Filter and Add Expense Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row gap-3 items-center justify-between no-print">
-        <div className="flex items-center space-x-1 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
-          {(['all', 'Cash', 'Bank', 'loans'] as const).map(tab => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                activeTab === tab
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {tab === 'all' ? 'All Expenses' : tab === 'Cash' ? 'Cash Expenses' : tab === 'Bank' ? 'Bank Expenses' : '🤝 Staff Loans & Advances'}
-            </button>
-          ))}
-        </div>
+      <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3 no-print">
+        {/* Row 1: filters + search */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
+          <div className="flex items-center space-x-1 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+            {(['all', 'Cash', 'Bank', 'loans'] as const).map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+                  activeTab === tab
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {tab === 'all' ? 'All Expenses' : tab === 'Cash' ? 'Cash Expenses' : tab === 'Bank' ? 'Bank Expenses' : '🤝 Staff Loans & Advances'}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-          <div className="relative flex-1 sm:flex-initial">
+          <div className="relative w-full sm:w-44 shrink-0">
             <input
               type="text"
               placeholder="Search expenses..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-8 pr-3 py-1.5 bg-slate-100 text-xs rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 w-full sm:w-44"
+              className="pl-8 pr-3 py-1.5 bg-slate-100 text-xs rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 w-full"
             />
             <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
           </div>
+        </div>
 
-          {canEdit && <div className="flex flex-wrap gap-2">
-            <button onClick={() => openNewEntry('expense')} className="flex items-center space-x-1.5 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm"><Plus size={15} /><span>Add Expense</span></button>
-            <button onClick={() => openNewEntry('inflow')} className="flex items-center space-x-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm"><Plus size={15} /><span>Add Inflow</span></button>
-            <button onClick={() => openNewEntry('transfer')} className="flex items-center space-x-1.5 px-3 py-2 bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold rounded-xl shadow-sm"><span>⇄</span><span>Transfer</span></button>
-            <button onClick={() => { setLoanCycle(selectedMonth); setShowLoanModal(true); }} className="flex items-center space-x-1.5 px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-sm"><span>🤝</span><span>Staff Loan</span></button>
-          </div>}
+        {/* Row 2: action buttons — 3 + 2 grid, two rows on every screen */}
+        <div className="grid grid-cols-3 gap-2">
+          {canEdit && (
+            <>
+              <button onClick={() => openNewEntry('expense')} className="flex items-center justify-center space-x-1.5 px-2 py-2 bg-blue-600 hover:bg-blue-700 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow-sm"><Plus size={15} /><span className="truncate">Add Expense</span></button>
+              <button onClick={() => openNewEntry('inflow')} className="flex items-center justify-center space-x-1.5 px-2 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow-sm"><Plus size={15} /><span className="truncate">Add Inflow</span></button>
+              <button onClick={() => openNewEntry('transfer')} className="flex items-center justify-center space-x-1.5 px-2 py-2 bg-violet-600 hover:bg-violet-700 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow-sm"><span>⇄</span><span className="truncate">Transfer</span></button>
+              <button onClick={() => { setLoanCycle(selectedMonth); setShowLoanModal(true); }} className="flex items-center justify-center space-x-1.5 px-2 py-2 bg-amber-600 hover:bg-amber-700 text-white text-[11px] sm:text-xs font-bold rounded-xl shadow-sm"><span>🤝</span><span className="truncate">Staff Loan</span></button>
+            </>
+          )}
+          <button
+            onClick={() => setActiveTab(activeTab === 'fd' ? 'all' : 'fd')}
+            className={`flex items-center justify-center space-x-1.5 px-2 py-2 text-[11px] sm:text-xs font-bold rounded-xl shadow-sm ${activeTab === 'fd' ? 'bg-indigo-700 text-white' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}`}
+          >
+            <span>🏦</span><span className="truncate">FD & Investments</span>
+          </button>
         </div>
       </div>
 
+      {activeTab === 'fd' && onAddFixedDeposit && onRecordFdInterest && onRedeemFixedDeposit && (
+        <FixedDepositsPanel
+          data={data}
+          month={selectedMonth}
+          canEdit={canEdit}
+          onAddFixedDeposit={onAddFixedDeposit}
+          onRecordFdInterest={onRecordFdInterest}
+          onRedeemFixedDeposit={onRedeemFixedDeposit}
+          onDeleteFdMovement={onDeleteFdMovement}
+          onDeleteFixedDeposit={onDeleteFixedDeposit}
+        />
+      )}
+
       {/* Itemized Expenses Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      {activeTab !== 'fd' && (<div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
           <div>
             <h3 className="font-bold text-slate-900 text-sm">Itemized Outflows & Bills</h3>
             <p className="text-xs text-slate-500">Verified cash payments and bank transfers for society operations</p>
           </div>
           <span className="text-xs font-bold bg-slate-200 text-slate-700 px-2.5 py-1 rounded-full">
-            {filteredExpenses.length} Records
+            {filteredExpenses.length + fdOutflowRows.length} Records
           </span>
         </div>
 
@@ -744,7 +791,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredExpenses.length === 0 ? (
+              {filteredExpenses.length === 0 && fdOutflowRows.length === 0 ? (
                 <tr>
                   <td colSpan={canEdit ? 7 : 6} className="py-8 text-center text-slate-400">
                     No expense records found matching current filters.
@@ -756,7 +803,13 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   return (
                     <tr key={exp.id || `legacy-exp-${currentStatement.expenses.indexOf(exp)}`} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4 text-slate-400 font-mono">{idx + 1}</td>
-                      <td className="py-3 px-4 font-semibold text-slate-900">{exp.description}</td>
+                      <td className="py-3 px-4 font-semibold text-slate-900">{exp.description}
+                        {exp.carried_from && (
+                          <span className="block text-[10px] font-semibold text-amber-700">
+                            Brought forward from {exp.carried_from} — not included in this month's water billing
+                          </span>
+                        )}
+                      </td>
                       <td className="py-3 px-4">
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
                           {exp.category || 'General'}
@@ -785,7 +838,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right font-black font-mono text-slate-900 text-sm">
                         <div>{formatINR(exp.amount)}</div>
-                        {(exp.salary_loan_deduction || 0) > 0 && <div className="mt-1 text-[9px] font-semibold leading-tight text-indigo-700">{exp.salary_loan_borrower || 'Staff'}: loan recovered {formatINR(exp.salary_loan_deduction)} • Net paid {formatINR(exp.amount - (exp.salary_loan_deduction || 0))}</div>}
+                        {(exp.salary_loan_deduction || 0) > 0 && <div className="mt-1 text-[9px] font-semibold leading-tight text-indigo-700">{exp.salary_loan_borrower || 'Staff'}: ₹{formatINR(exp.salary_loan_deduction)} recovered via payroll — shown under inflows</div>}
                       </td>
                       {canEdit && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -820,8 +873,30 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                   );
                 })
               )}
+              {fdOutflowRows.map(row => (
+                <tr key={`fd-out-${row.id}`} className="bg-indigo-50/30">
+                  <td className="py-3 px-4 text-slate-400 font-mono">•</td>
+                  <td className="py-3 px-4 font-semibold text-indigo-900">
+                    {row.label}
+                    <span className="block text-[10px] font-medium text-indigo-600">{row.date} • movement recorded in the FD panel</span>
+                  </td>
+                  <td className="py-3 px-4">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">Fixed Deposit</span>
+                  </td>
+                  <td className="py-3 px-4 text-center">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">Posted</span>
+                  </td>
+                  <td className="py-3 px-4 text-center">
+                    <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                      <CreditCard size={12} /><span>Bank</span>
+                    </span>
+                  </td>
+                  <td className="py-3 px-4 text-right font-black font-mono text-indigo-800 text-sm">{formatINR(row.amount)}</td>
+                  {canEdit && <td className="py-3 px-4 text-right text-[10px] font-semibold text-slate-400">via FD panel</td>}
+                </tr>
+              ))}
             </tbody>
-            {filteredExpenses.length > 0 && (
+            {(filteredExpenses.length > 0 || fdOutflowRows.length > 0) && (
               <tfoot>
                 <tr className="bg-slate-50 font-black border-t-2 border-slate-300">
                   <td colSpan={4} className="py-3 px-4 text-slate-800 uppercase text-[11px]">
@@ -831,17 +906,24 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
                     {formatINR(filteredExpenses.reduce((acc, e) => acc + (e.amount || 0), 0))}
                   </td>
                 </tr>
+                {fdOutflowRows.length > 0 && (
+                  <tr className="bg-indigo-50/60">
+                    <td colSpan={canEdit ? 6 : 5} className="py-2 px-4 text-[11px] font-semibold text-indigo-800">
+                      FD investment this cycle (bank transfer, not an operating expense): {formatINR(fdOutflowRows.reduce((acc, row) => acc + row.amount, 0))}
+                    </td>
+                  </tr>
+                )}
               </tfoot>
             )}
           </table>
         </div>
-      </div>
+      </div>)}
 
       {/* Itemized Inflows */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      {activeTab !== 'fd' && (<div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
           <div><h3 className="font-bold text-slate-900 text-sm">Itemized Inflows & Receipts</h3><p className="text-xs text-slate-500">Cash and bank income recorded for this cycle</p></div>
-          <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">{currentStatement.inflows.length} Records</span>
+          <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full">{currentStatement.inflows.length + fdInflowRows.length + dynamicBalances.salaryRecoveryRows.length} Records</span>
         </div>
 
         {/* Top Inflow Categories Breakdown */}
@@ -861,16 +943,49 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
 
         <div className="overflow-x-auto"><table className="w-full text-left text-xs border-collapse">
           <thead><tr className="bg-slate-100 text-slate-600 uppercase font-semibold text-[11px] tracking-wider border-b border-slate-200"><th className="py-3 px-4">Date</th><th className="py-3 px-4">Inflow Description</th><th className="py-3 px-4">Category / Loan Allocation</th><th className="py-3 px-4">Account</th><th className="py-3 px-4 text-right">Amount</th>{canEdit && <th className="py-3 px-4 text-right">Actions</th>}</tr></thead>
-          <tbody className="divide-y divide-slate-100">{currentStatement.inflows.length === 0 ? <tr><td colSpan={canEdit ? 6 : 5} className="py-6 text-center text-slate-400">No inflows recorded.</td></tr> : currentStatement.inflows.map((inflow, index) => {
+          <tbody className="divide-y divide-slate-100">{currentStatement.inflows.length === 0 && fdInflowRows.length === 0 && dynamicBalances.salaryRecoveryRows.length === 0 ? <tr><td colSpan={canEdit ? 6 : 5} className="py-6 text-center text-slate-400">No inflows recorded.</td></tr> : currentStatement.inflows.map((inflow, index) => {
             const allocations = loanAllocationsForInflow(inflow);
             const linked = inflowIsLinkedToLoan(inflow);
             return <tr key={inflow.id || `legacy-in-${index}`} className="hover:bg-slate-50"><td className="py-3 px-4 font-mono text-slate-500">{inflow.date || '—'}</td><td className="py-3 px-4 font-semibold text-slate-900">{inflow.description}</td><td className="py-3 px-4"><span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">{inflow.category || 'Miscellaneous'}</span>{(inflow.loan_borrower || allocations.length > 0) && <div className="mt-1 text-[10px] font-semibold text-slate-700">Borrower: {inflow.loan_borrower || allocations[0]?.loan.borrower_name}</div>}{allocations.map(({ loan, repayment }) => <div key={repayment.id} className="text-[10px] text-slate-500">Loan {loan.disbursed_date}: {formatINR(repayment.amount)}</div>)}{!allocations.length && inflow.category === 'Staff Loan Repayment' && <div className="text-[10px] text-amber-700">Not linked to a loan</div>}</td><td className="py-3 px-4">{inflow.type || 'Cash'}</td><td className="py-3 px-4 text-right font-bold text-emerald-700">{formatINR(inflow.amount)}</td>{canEdit && <td className="py-3 px-4 text-right whitespace-nowrap">{isUnlinkedLoanReceipt(inflow) && <button onClick={() => { setLinkingInflow(inflow); setLinkingInflowId(inflow.id || `legacy-in-${index}`); setLinkingBorrower(''); }} className="text-emerald-700 font-semibold mr-3">Link to loan</button>}{linked ? <span className="text-[10px] text-slate-500 mr-3">Revert via loan history</span> : <><button onClick={() => openEditInflow(inflow, index)} className="text-blue-700 font-semibold mr-3">Edit</button><button onClick={() => { if (window.confirm(`Delete inflow “${inflow.description}”?`)) onDeleteInflow(currentStatement.sheet_name, inflow.id || `legacy-in-${index}`); }} className="text-rose-700 font-semibold">Delete</button></>}</td>}</tr>;
-          })}</tbody>
+          })}
+            {fdInflowRows.map(row => (
+              <tr key={`fd-in-${row.id}`} className="bg-indigo-50/30">
+                <td className="py-3 px-4 font-mono text-slate-500">{row.date}</td>
+                <td className="py-3 px-4 font-semibold text-indigo-900">
+                  {row.label}
+                  <span className="block text-[10px] font-medium text-indigo-600">{row.kind === 'redemption' ? 'Principal returned — not a collection' : 'Interest income — not a collection'} • recorded in the FD panel</span>
+                </td>
+                <td className="py-3 px-4">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    {row.kind === 'redemption' ? 'FD Principal Returned' : 'FD Interest'}
+                  </span>
+                </td>
+                <td className="py-3 px-4">Bank</td>
+                <td className="py-3 px-4 text-right font-bold text-indigo-700">{formatINR(row.amount)}</td>
+                {canEdit && <td className="py-3 px-4 text-right text-[10px] font-semibold text-slate-400">via FD panel</td>}
+              </tr>
+            ))}
+            {dynamicBalances.salaryRecoveryRows.map(row => (
+              <tr key={row.id} className="bg-indigo-50/30">
+                <td className="py-3 px-4 font-mono text-slate-500">{row.date || '—'}</td>
+                <td className="py-3 px-4 font-semibold text-indigo-900">
+                  {row.description}
+                  <span className="block text-[10px] font-medium text-indigo-600">Payroll recovery — offsets the salary paid, not a collection</span>
+                </td>
+                <td className="py-3 px-4">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">Payroll Recovery</span>
+                </td>
+                <td className="py-3 px-4">{row.channel}</td>
+                <td className="py-3 px-4 text-right font-bold text-indigo-700">{formatINR(row.amount)}</td>
+                {canEdit && <td className="py-3 px-4 text-right text-[10px] font-semibold text-slate-400">via payroll</td>}
+              </tr>
+            ))}
+          </tbody>
         </table></div>
-      </div>
+      </div>)}
 
       {/* Itemized Cash/Bank Transfers */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      {activeTab !== 'fd' && (<div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
           <div><h3 className="font-bold text-slate-900 text-sm">Cash/Bank Transfers</h3><p className="text-xs text-slate-500">Internal transfers between society accounts</p></div>
           <span className="text-xs font-bold bg-violet-100 text-violet-800 px-2.5 py-1 rounded-full">{(currentStatement.transfers || []).length} Records</span>
@@ -879,7 +994,7 @@ export const ExpensesModule: React.FC<ExpensesModuleProps> = ({
           <thead><tr className="bg-slate-100 text-slate-600 uppercase font-semibold text-[11px] tracking-wider border-b border-slate-200"><th className="py-3 px-4">Transfer Description</th><th className="py-3 px-4">From → To</th><th className="py-3 px-4">Date</th><th className="py-3 px-4 text-right">Amount</th>{canEdit && <th className="py-3 px-4 text-right">Actions</th>}</tr></thead>
           <tbody className="divide-y divide-slate-100">{!(currentStatement.transfers || []).length ? <tr><td colSpan={canEdit ? 5 : 4} className="py-6 text-center text-slate-400">No transfers recorded.</td></tr> : currentStatement.transfers!.map((transfer, index) => <tr key={transfer.id || `legacy-transfer-${index}`} className="hover:bg-slate-50"><td className="py-3 px-4 font-semibold text-slate-900">{transfer.description}</td><td className="py-3 px-4">{transfer.from} → {transfer.to}</td><td className="py-3 px-4">{transfer.date}</td><td className="py-3 px-4 text-right font-bold text-violet-700">{formatINR(transfer.amount)}</td>{canEdit && <td className="py-3 px-4 text-right whitespace-nowrap"><button onClick={() => openEditTransfer(transfer, index)} className="text-blue-700 font-semibold mr-3">Edit</button><button onClick={() => { if (window.confirm(`Delete transfer “${transfer.description}”?`)) onDeleteTransfer(currentStatement.sheet_name, transfer.id || `legacy-transfer-${index}`); }} className="text-rose-700 font-semibold">Delete</button></td>}</tr>)}</tbody>
         </table></div>
-      </div>
+      </div>)}
 
       {/* 🤝 Staff Loans & Advances Ledger Section */}
       {(activeTab === 'all' || activeTab === 'loans') && (

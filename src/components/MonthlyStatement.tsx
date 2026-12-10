@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { MaintenanceStatement, WaterStatement, StaffLoan } from '../types/apartment';
+import { MaintenanceStatement, WaterStatement, StaffLoan, ApartmentData, FixedDeposit } from '../types/apartment';
 import { sameCalendarMonth } from '../services/storage';
-import { formatINR, formatLiters, computeDynamicStatementBalances, sortFlatsBySequence } from '../services/calculations';
+import { formatINR, formatLiters, computeDynamicStatementBalances, computeFdActiveAsOf, fdRowsForStatement, sortFlatsBySequence } from '../services/calculations';
 import { Printer, Calendar, Wallet, CreditCard, AlertCircle, CheckCircle2, TrendingUp } from './Icons';
 import { MonthlyStatementPdfExport } from './MonthlyStatementPdfExport';
 
@@ -10,6 +10,7 @@ interface MonthlyStatementProps {
   allMaintenanceStatements: MaintenanceStatement[];
   allWaterStatements: WaterStatement[];
   staffLoans?: StaffLoan[];
+  fixedDeposits?: FixedDeposit[];
   onSelectMonth: (month: string) => void;
 }
 
@@ -18,6 +19,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
   allMaintenanceStatements,
   allWaterStatements,
   staffLoans = [],
+  fixedDeposits = [],
   onSelectMonth
 }) => {
   const [showPdfExport, setShowPdfExport] = useState(false);
@@ -64,6 +66,16 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
   const bankExpenses = paidExpenses.filter(e => e.type === 'Bank');
   const totalExpenses = dynamic.totalPaidExpenses;
   const totalBilledLiabilities = dynamic.billedExpenses;
+
+  const fdAsOf = computeFdActiveAsOf({
+    maintenance_statements: allMaintenanceStatements,
+    fixed_deposits: fixedDeposits
+  } as ApartmentData, currentMaint.sheet_name);
+  const fdRows = fdRowsForStatement(currentMaint, fixedDeposits);
+  const fdDepositTotal = fdRows.outflows.reduce((sum, row) => sum + row.amount, 0);
+  const fdCreditTotal = fdRows.inflows.reduce((sum, row) => sum + row.amount, 0);
+  const bankInflowsWithFd = dynamic.totalBankInflows + fdCreditTotal;
+  const totalOutflowsWithFd = dynamic.totalPaidExpenses + fdDepositTotal;
 
   const relevantLoans = (staffLoans || []).filter(loan => {
     if (loan.status === 'Active') return true;
@@ -125,23 +137,50 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
           </p>
         </div>
 
-        {/* 3 Key Balances Banner */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+        {/* 4 Key Balances Banner */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
           <div className="text-center p-3">
             <span className="text-xs font-semibold text-slate-500 uppercase">Cash in Hand</span>
-            <p className="text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
+            <p className="text-xl sm:text-2xl font-black text-emerald-600 mt-1">{formatINR(dynamic.closingCash)}</p>
           </div>
-          <div className="text-center p-3 border-y sm:border-y-0 sm:border-x border-slate-200">
+          <div className="text-center p-3">
             <span className="text-xs font-semibold text-slate-500 uppercase">Bank Balance</span>
-            <p className="text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
+            <p className="text-xl sm:text-2xl font-black text-blue-600 mt-1">{formatINR(dynamic.closingBank)}</p>
           </div>
           <div className="text-center p-3">
             <span className="text-xs font-semibold text-purple-600 uppercase">Total Liquid Funds</span>
-            <p className="text-2xl font-black text-purple-700 mt-1">{formatINR(dynamic.totalLiquidFunds)}</p>
+            <p className="text-xl sm:text-2xl font-black text-purple-700 mt-1">{formatINR(dynamic.totalLiquidFunds)}</p>
+          </div>
+          <div className="text-center p-3">
+            <span className="text-xs font-semibold text-indigo-600 uppercase">FD Held</span>
+            <p className="text-xl sm:text-2xl font-black text-indigo-700 mt-1">{formatINR(fdAsOf.totalHeld)}</p>
           </div>
         </div>
 
-        {/* Side-by-Side: Inflows vs Outflows */}
+        {/* Investments / Fixed Deposits */}
+        {fdAsOf.entries.length > 0 && (
+          <div className="border border-indigo-200 bg-indigo-50/40 rounded-2xl p-4">
+            <div className="flex items-center justify-between pb-2 border-b border-indigo-200/70">
+              <h3 className="font-bold text-indigo-900 text-sm">🏦 Investments & Fixed Deposits</h3>
+              <span className="text-xs font-bold text-indigo-800">FD Held: {formatINR(fdAsOf.totalHeld)}</span>
+            </div>
+            <div className="pt-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 mb-1">Active Fixed Deposits at month end</p>
+              <div className="space-y-1 text-[11px]">
+                {fdAsOf.entries.map(entry => (
+                  <div key={entry.fd.id} className="flex flex-wrap justify-between gap-x-3 text-slate-700">
+                    <span>
+                      <strong className="text-slate-900">{entry.fd.institution}</strong>
+                      {entry.fd.fd_number ? ` • FD ${entry.fd.fd_number}` : ''} • {formatINR(entry.fd.principal_amount)} @ {entry.fd.interest_rate}% • matures {entry.fd.maturity_date}
+                    </span>
+                    <span className="font-mono font-bold text-indigo-900">{formatINR(entry.held)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Left: Inflows (IA + IB) */}
           <div className="border border-slate-200 rounded-2xl p-4 sm:p-5">
@@ -183,6 +222,15 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                         <td className="py-1.5 text-right font-mono font-semibold">{formatINR(item.amount)}</td>
                       </tr>
                     ))}
+                    {dynamic.salaryRecoveryRows.filter(row => row.channel === 'Cash').map(row => (
+                      <tr key={row.id}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.description}
+                          <span className="text-[10px] text-indigo-600 block">Payroll recovery{row.date ? ` • ${row.date}` : ''} • offsets the salary paid, not a flat collection</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
                     <tr className="bg-emerald-50/50 font-bold">
                       <td className="py-1.5 px-2 text-emerald-900">Total Cash Received</td>
                       <td className="py-1.5 px-2 text-right font-mono text-emerald-900">
@@ -220,18 +268,45 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                         <td className="py-1.5 text-right font-mono font-semibold">{formatINR(item.amount)}</td>
                       </tr>
                     ))}
+                    {fdRows.inflows.map(row => (
+                      <tr key={`fd-in-${row.id}`}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.label}
+                          <span className="text-[10px] text-indigo-600 block">
+                            Fixed deposit • {row.date}{row.kind === 'redemption' ? ' • principal returned' : ' • not a collection'}
+                          </span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
+                    {dynamic.salaryRecoveryRows.filter(row => row.channel === 'Bank').map(row => (
+                      <tr key={row.id}>
+                        <td className="py-1.5 text-slate-600">
+                          {row.description}
+                          <span className="text-[10px] text-indigo-600 block">Payroll recovery{row.date ? ` • ${row.date}` : ''} • offsets the salary paid</span>
+                        </td>
+                        <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                      </tr>
+                    ))}
                     <tr className="bg-blue-50/50 font-bold">
                       <td className="py-1.5 px-2 text-blue-900">Total Bank Inflows</td>
                       <td className="py-1.5 px-2 text-right font-mono text-blue-900">
-                        {formatINR(totalBankInflows)}
+                        {formatINR(bankInflowsWithFd)}
                       </td>
                     </tr>
                     <tr className="bg-slate-100 font-extrabold border-t border-slate-300">
                       <td className="py-1.5 px-2 text-slate-800">Total Available Bank Funds</td>
                       <td className="py-1.5 px-2 text-right font-mono text-slate-900">
-                        {formatINR((currentMaint.bank_opening ?? 0) + totalBankInflows)}
+                        {formatINR((currentMaint.bank_opening ?? 0) + bankInflowsWithFd)}
                       </td>
                     </tr>
+                    {fdCreditTotal > 0 && (
+                      <tr>
+                        <td colSpan={2} className="py-1 text-[10px] text-indigo-700">
+                          Includes {formatINR(fdCreditTotal)} of FD interest and returned principal — excluded from maintenance collections.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -269,28 +344,54 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                         </td>
                         <td className="py-1.5 text-right font-mono font-semibold text-slate-900">{formatINR(exp.amount)}</td>
                       </tr>
-                      {(exp.salary_loan_deduction || 0) > 0 && (
-                        <tr className="bg-indigo-50/50">
-                          <td className="py-1 text-indigo-800 text-[10px] pl-3">Loan recovered from {exp.salary_loan_borrower || 'staff'} salary (non-cash)</td>
-                          <td className="py-1 text-center text-[9px] text-indigo-600">Set-off</td>
-                          <td className="py-1 text-right font-mono font-semibold text-indigo-800">−{formatINR(exp.salary_loan_deduction)}</td>
-                        </tr>
-                      )}
                     </React.Fragment>
                   ))}
-                  {paidExpenses.length === 0 && (
+                  {paidExpenses.length === 0 && fdRows.outflows.length === 0 && (
                     <tr>
                       <td colSpan={3} className="py-3 text-center text-slate-400">No paid outflows recorded</td>
                     </tr>
                   )}
-                  <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
-                    <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
-                      Total Paid Outflows
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
-                      {formatINR(totalExpenses)}
-                    </td>
-                  </tr>
+                  {fdRows.outflows.map(row => (
+                    <tr key={`fd-out-${row.id}`}>
+                      <td className="py-1.5 text-slate-700 font-medium">
+                        {row.label}
+                        <span className="text-[10px] text-indigo-600 block">Fixed deposit • {row.date} • bank investment, not an operating expense</span>
+                      </td>
+                      <td className="py-1.5 text-center">
+                        <span className="text-[10px] font-bold text-indigo-500">Bank</span>
+                      </td>
+                      <td className="py-1.5 text-right font-mono font-semibold text-indigo-700">{formatINR(row.amount)}</td>
+                    </tr>
+                  ))}
+                  {fdDepositTotal > 0 ? (
+                    <>
+                      <tr className="bg-slate-50 font-bold">
+                        <td colSpan={2} className="py-1.5 px-2 text-slate-700">Operating Expenses</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-slate-800">{formatINR(totalExpenses)}</td>
+                      </tr>
+                      <tr className="bg-indigo-50/60 font-bold">
+                        <td colSpan={2} className="py-1.5 px-2 text-indigo-900">FD Investment (deposits)</td>
+                        <td className="py-1.5 px-2 text-right font-mono text-indigo-900">{formatINR(fdDepositTotal)}</td>
+                      </tr>
+                      <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
+                        <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
+                          Total Outflows
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
+                          {formatINR(totalOutflowsWithFd)}
+                        </td>
+                      </tr>
+                    </>
+                  ) : (
+                    <tr className="bg-rose-50/50 font-black border-t-2 border-rose-200">
+                      <td colSpan={2} className="py-2 px-2 text-rose-900 uppercase text-[11px]">
+                        Total Paid Outflows
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-rose-900 text-sm">
+                        {formatINR(totalExpenses)}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
 
@@ -307,7 +408,7 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
                   <div className="space-y-1">
                     {billedExpenses.map((be, i) => (
                       <div key={i} className="flex justify-between text-[11px] text-amber-800">
-                        <span>• {be.description}</span>
+                        <span>• {be.description}{be.carried_from ? ` (brought forward from ${be.carried_from})` : ''}</span>
                         <span className="font-mono font-bold">{formatINR(be.amount)}</span>
                       </div>
                     ))}
@@ -621,6 +722,9 @@ export const MonthlyStatement: React.FC<MonthlyStatementProps> = ({
           waterStatement={currentWater}
           sequence={sortSequence}
           staffLoans={staffLoans}
+          fixedDeposits={fixedDeposits}
+          fdActive={fdAsOf.entries}
+          fdHeld={fdAsOf.totalHeld}
           onClose={() => setShowPdfExport(false)}
         />
       )}

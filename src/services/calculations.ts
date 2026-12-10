@@ -1,4 +1,4 @@
-import type { FlatWaterData, WaterStatement, MaintenanceStatement } from '../types/apartment';
+import type { ApartmentData, ExpenseItem, FixedDeposit, FlatWaterData, WaterStatement, MaintenanceStatement } from '../types/apartment';
 
 export function formatINR(val: number | undefined | null): string {
   if (val === undefined || val === null || isNaN(val)) return '₹0';
@@ -233,6 +233,30 @@ export function computeYearSummary(
   };
 }
 
+/**
+ * A row carried from an earlier cycle is an unpaid liability: the month that accrued it already billed
+ * it through its own water statement, so it must never feed this cycle's water costing again.
+ */
+export function isCarriedExpense(expense: ExpenseItem): boolean {
+  return Boolean(expense.carried_from || expense.carried_origin_id);
+}
+
+/** Tanker and electricity totals that may feed this cycle's water billing. */
+export function waterCostInputs(expenses: ExpenseItem[] | undefined | null): { tankerTotal: number; electricityTotal: number } {
+  let tankerTotal = 0;
+  let electricityTotal = 0;
+  for (const expense of expenses || []) {
+    if (isCarriedExpense(expense)) continue;
+    const category = (expense.category || '').toLowerCase();
+    const description = (expense.description || '').toLowerCase();
+    const amount = expense.amount || 0;
+    if (category.includes('tanker') || description.includes('tanker')) tankerTotal += amount;
+    if (category.includes('electric') || category.includes('power') || description.includes('electricity')) electricityTotal += amount;
+  }
+  const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+  return { tankerTotal: round(tankerTotal), electricityTotal: round(electricityTotal) };
+}
+
 export interface DynamicBalances {
   cashOpening: number;
   bankOpening: number;
@@ -249,9 +273,27 @@ export interface DynamicBalances {
   billedExpenses: number;
   netCashTransfers: number;
   netBankTransfers: number;
+  /** Bank money moved out into fixed deposits this cycle. */
+  fdDeposits: number;
+  /** Bank money returned from fixed deposits (redemptions + credited interest). */
+  fdCredits: number;
+  fdInterestCredited: number;
+  /** Payroll loan recoveries shown as inflows so gross salary stays visible as an outflow. */
+  salaryCashRecoveries: number;
+  salaryBankRecoveries: number;
+  salaryRecoveryRows: SalaryRecoveryRow[];
   closingCash: number;       // IA - EA + Net Transfers
-  closingBank: number;       // IB - EB + Net Transfers
+  closingBank: number;       // IB - EB + Net Transfers - FD deposits + FD credits
   totalLiquidFunds: number;  // closingCash + closingBank
+}
+
+export interface SalaryRecoveryRow {
+  id: string;
+  channel: 'Cash' | 'Bank';
+  amount: number;
+  date?: string;
+  borrower?: string;
+  description: string;
 }
 
 export function computeDynamicStatementBalances(m: MaintenanceStatement | undefined | null): DynamicBalances {
@@ -272,6 +314,12 @@ export function computeDynamicStatementBalances(m: MaintenanceStatement | undefi
       billedExpenses: 0,
       netCashTransfers: 0,
       netBankTransfers: 0,
+      fdDeposits: 0,
+      fdCredits: 0,
+      fdInterestCredited: 0,
+      salaryCashRecoveries: 0,
+      salaryBankRecoveries: 0,
+      salaryRecoveryRows: [],
       closingCash: 0,
       closingBank: 0,
       totalLiquidFunds: 0
@@ -319,32 +367,48 @@ export function computeDynamicStatementBalances(m: MaintenanceStatement | undefi
   otherCashInflows = Math.round((otherCashInflows + Number.EPSILON) * 100) / 100;
   otherBankInflows = Math.round((otherBankInflows + Number.EPSILON) * 100) / 100;
 
-  const totalCashReceived = Math.round((cashFlatCollections + otherCashInflows + Number.EPSILON) * 100) / 100;
-  const totalBankInflows = Math.round((bankFlatCollections + otherBankInflows + Number.EPSILON) * 100) / 100;
-  const totalReceiptsAndInflows = Math.round((totalCashReceived + totalBankInflows + Number.EPSILON) * 100) / 100;
-
-  // Paid vs Billed Expenses
+  // Paid vs Billed Expenses. Salary is recorded at gross, and its payroll loan deduction is shown
+  // as a matching inflow below, so the account's net movement is unchanged while both sides stay visible.
   let paidCashExpenses = 0;
   let paidBankExpenses = 0;
   let billedExpenses = 0;
+  let salaryCashRecoveries = 0;
+  let salaryBankRecoveries = 0;
+  const salaryRecoveryRows: SalaryRecoveryRow[] = [];
 
   for (const exp of (m.expenses || [])) {
     if (exp.status === 'Billed') {
       billedExpenses += exp.amount || 0;
-    } else {
-      // Salary expense.amount is gross; payroll loan recovery is non-cash, so only the net salary paid leaves the account.
-      const cashPaid = Math.max(0, (exp.amount || 0) - (exp.salary_loan_deduction || 0));
-      if ((exp.type || 'Cash') === 'Cash') {
-        paidCashExpenses += cashPaid;
-      } else {
-        paidBankExpenses += cashPaid;
-      }
+      continue;
+    }
+    const channel = exp.type === 'Bank' ? 'Bank' : 'Cash';
+    if (channel === 'Cash') paidCashExpenses += exp.amount || 0;
+    else paidBankExpenses += exp.amount || 0;
+
+    const deduction = exp.salary_loan_deduction || 0;
+    if (deduction > 0) {
+      salaryRecoveryRows.push({
+        id: `salary-recovery-${exp.id || exp.description}`,
+        channel,
+        amount: deduction,
+        date: exp.date,
+        borrower: exp.salary_loan_borrower,
+        description: `Staff loan recovered from salary${exp.salary_loan_borrower ? ` — ${exp.salary_loan_borrower}` : ''}`
+      });
+      if (channel === 'Cash') salaryCashRecoveries += deduction;
+      else salaryBankRecoveries += deduction;
     }
   }
   paidCashExpenses = Math.round((paidCashExpenses + Number.EPSILON) * 100) / 100;
   paidBankExpenses = Math.round((paidBankExpenses + Number.EPSILON) * 100) / 100;
   billedExpenses = Math.round((billedExpenses + Number.EPSILON) * 100) / 100;
+  salaryCashRecoveries = Math.round((salaryCashRecoveries + Number.EPSILON) * 100) / 100;
+  salaryBankRecoveries = Math.round((salaryBankRecoveries + Number.EPSILON) * 100) / 100;
   const totalPaidExpenses = Math.round((paidCashExpenses + paidBankExpenses + Number.EPSILON) * 100) / 100;
+
+  const totalCashReceived = Math.round((cashFlatCollections + otherCashInflows + salaryCashRecoveries + Number.EPSILON) * 100) / 100;
+  const totalBankInflows = Math.round((bankFlatCollections + otherBankInflows + salaryBankRecoveries + Number.EPSILON) * 100) / 100;
+  const totalReceiptsAndInflows = Math.round((totalCashReceived + totalBankInflows + Number.EPSILON) * 100) / 100;
 
   // Transfers
   let netCashTransfers = 0;
@@ -359,8 +423,22 @@ export function computeDynamicStatementBalances(m: MaintenanceStatement | undefi
   netCashTransfers = Math.round((netCashTransfers + Number.EPSILON) * 100) / 100;
   netBankTransfers = Math.round((netBankTransfers + Number.EPSILON) * 100) / 100;
 
+  // Fixed deposit movements: money leaves the bank into an FD, and returns on interest or redemption.
+  let fdDeposits = 0;
+  let fdCredits = 0;
+  let fdInterestCredited = 0;
+  for (const movement of (m.fd_movements || [])) {
+    const amount = movement.amount || 0;
+    if (movement.type === 'deposit') fdDeposits += amount;
+    else fdCredits += amount;
+    if (movement.type === 'interest') fdInterestCredited += amount;
+  }
+  fdDeposits = Math.round((fdDeposits + Number.EPSILON) * 100) / 100;
+  fdCredits = Math.round((fdCredits + Number.EPSILON) * 100) / 100;
+  fdInterestCredited = Math.round((fdInterestCredited + Number.EPSILON) * 100) / 100;
+
   const closingCash = Math.round((cashOpening + totalCashReceived - paidCashExpenses + netCashTransfers + Number.EPSILON) * 100) / 100;
-  const closingBank = Math.round((bankOpening + totalBankInflows - paidBankExpenses + netBankTransfers + Number.EPSILON) * 100) / 100;
+  const closingBank = Math.round((bankOpening + totalBankInflows - paidBankExpenses + netBankTransfers - fdDeposits + fdCredits + Number.EPSILON) * 100) / 100;
   const totalLiquidFunds = Math.round((closingCash + closingBank + Number.EPSILON) * 100) / 100;
 
   return {
@@ -379,8 +457,174 @@ export function computeDynamicStatementBalances(m: MaintenanceStatement | undefi
     billedExpenses,
     netCashTransfers,
     netBankTransfers,
+    fdDeposits,
+    fdCredits,
+    fdInterestCredited,
+    salaryCashRecoveries,
+    salaryBankRecoveries,
+    salaryRecoveryRows,
     closingCash,
     closingBank,
     totalLiquidFunds
   };
+}
+
+export interface FdPortfolioEntry {
+  held: number;
+  interest: number;
+  redeemed: number;
+}
+
+export interface FdPortfolio {
+  /** Money currently locked in fixed deposits (deposits minus redemptions). */
+  fdHeld: number;
+  /** Interest credited across every FD. */
+  interestEarned: number;
+  deposits: number;
+  redemptions: number;
+  byFd: Record<string, FdPortfolioEntry>;
+  activeCount: number;
+}
+
+/** Aggregates every FD movement across all monthly statements. */
+export function computeFdPortfolio(data: ApartmentData | undefined | null): FdPortfolio {  const portfolio: FdPortfolio = { fdHeld: 0, interestEarned: 0, deposits: 0, redemptions: 0, byFd: {}, activeCount: 0 };
+  if (!data) return portfolio;
+  const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+  for (const statement of data.maintenance_statements || []) {
+    for (const movement of statement.fd_movements || []) {
+      const entry = portfolio.byFd[movement.fd_id] || { held: 0, interest: 0, redeemed: 0 };
+      const amount = movement.amount || 0;
+      if (movement.type === 'deposit') {
+        entry.held += amount;
+        portfolio.deposits += amount;
+      } else if (movement.type === 'interest') {
+        entry.interest += amount;
+        portfolio.interestEarned += amount;
+      } else {
+        entry.held -= amount;
+        entry.redeemed += amount;
+        portfolio.redemptions += amount;
+      }
+      portfolio.byFd[movement.fd_id] = entry;
+    }
+  }
+
+  portfolio.fdHeld = round(Math.max(0, portfolio.deposits - portfolio.redemptions));
+  portfolio.interestEarned = round(portfolio.interestEarned);
+  portfolio.deposits = round(portfolio.deposits);
+  portfolio.redemptions = round(portfolio.redemptions);
+  for (const entry of Object.values(portfolio.byFd)) {
+    entry.held = round(entry.held);
+    entry.interest = round(entry.interest);
+    entry.redeemed = round(entry.redeemed);
+  }
+  portfolio.activeCount = (data.fixed_deposits || []).filter(fd => fd.status === 'Active').length;
+  return portfolio;
+}
+
+export interface FdRow {  id: string;
+  fd_id: string;
+  kind: 'deposit' | 'interest' | 'redemption';
+  institution: string;
+  fd_number?: string;
+  date: string;
+  amount: number;
+  label: string;
+  notes?: string;
+}
+
+/**
+ * Read-only views of one cycle's FD movements, split by direction. Never written back into
+ * expenses/inflows — the bank balance already reflects them through the FD movements.
+ */
+export function fdRowsForStatement(
+  statement: MaintenanceStatement | undefined | null,
+  fixedDeposits: FixedDeposit[] | undefined | null
+): { outflows: FdRow[]; inflows: FdRow[] } {
+  const outflows: FdRow[] = [];
+  const inflows: FdRow[] = [];
+  if (!statement) return { outflows, inflows };
+
+  for (const movement of statement.fd_movements || []) {
+    const fd = (fixedDeposits || []).find(item => item.id === movement.fd_id);
+    const institution = fd?.institution || 'Fixed Deposit';
+    const base = {
+      id: movement.id,
+      fd_id: movement.fd_id,
+      institution,
+      fd_number: fd?.fd_number,
+      date: movement.date,
+      amount: movement.amount,
+      notes: movement.notes
+    };
+    const suffix = fd?.fd_number ? ` (${fd.fd_number})` : '';
+    if (movement.type === 'deposit') {
+      outflows.push({ ...base, kind: 'deposit', label: `FD deposit — ${institution}${suffix}` });
+    } else if (movement.type === 'interest') {
+      inflows.push({ ...base, kind: 'interest', label: `FD interest credited — ${institution}${suffix}` });
+    } else {
+      inflows.push({
+        ...base,
+        kind: 'redemption',
+        label: `${movement.type === 'premature' ? 'Premature FD redemption' : 'FD redeemed'} — ${institution}${suffix}`
+      });
+    }
+  }
+
+  const byDate = (a: FdRow, b: FdRow) => a.date.localeCompare(b.date);
+  outflows.sort(byDate);
+  inflows.sort(byDate);
+  return { outflows, inflows };
+}
+
+export interface FdActiveEntry {
+  fd: FixedDeposit;
+  /** Principal still locked at the end of the requested month. */
+  held: number;
+  interestPaid: number;
+}
+
+export interface FdActiveAsOf {
+  totalHeld: number;
+  entries: FdActiveEntry[];
+}
+
+/**
+ * FDs that were live at the end of `monthLabel`: every movement up to and including that
+ * month counts, later redemptions do not, so re-exporting an old statement stays accurate.
+ */
+export function computeFdActiveAsOf(data: ApartmentData | undefined | null, monthLabel: string): FdActiveAsOf {
+  const empty: FdActiveAsOf = { totalHeld: 0, entries: [] };
+  if (!data || !monthLabel) return empty;
+  const target = new Date(`${monthLabel} 1 UTC`).getTime();
+  if (isNaN(target)) return empty;
+
+  const balances = new Map<string, { held: number; interest: number }>();
+  for (const statement of data.maintenance_statements || []) {
+    const statementMonth = new Date(`${statement.sheet_name} 1 UTC`).getTime();
+    if (isNaN(statementMonth) || statementMonth > target) continue;
+    for (const movement of statement.fd_movements || []) {
+      const entry = balances.get(movement.fd_id) || { held: 0, interest: 0 };
+      const amount = movement.amount || 0;
+      if (movement.type === 'deposit') entry.held += amount;
+      else if (movement.type === 'interest') entry.interest += amount;
+      else entry.held -= amount;
+      balances.set(movement.fd_id, entry);
+    }
+  }
+
+  const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+  const entries: FdActiveEntry[] = [];
+  let totalHeld = 0;
+  for (const fd of data.fixed_deposits || []) {
+    const balance = balances.get(fd.id);
+    if (!balance) continue;
+    const held = round(Math.max(0, balance.held));
+    if (held <= 0.001) continue;
+    entries.push({ fd, held, interestPaid: round(balance.interest) });
+    totalHeld += held;
+  }
+  entries.sort((a, b) => a.fd.start_date.localeCompare(b.fd.start_date) || a.fd.institution.localeCompare(b.fd.institution));
+  return { totalHeld: round(totalHeld), entries };
 }

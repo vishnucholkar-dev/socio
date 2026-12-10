@@ -17,7 +17,7 @@ globalThis.CustomEvent = class {
 };
 
 const storage = await import('../src/services/storage.ts');
-const { computeDynamicStatementBalances, formatINRCeil, entryDateForCycle, todayISODate, cycleDateBounds } = await import('../src/services/calculations.ts');
+const { computeDynamicStatementBalances, computeFdPortfolio, computeFdActiveAsOf, fdRowsForStatement, waterCostInputs, isCarriedExpense, formatINRCeil, entryDateForCycle, todayISODate, cycleDateBounds } = await import('../src/services/calculations.ts');
 
 let passedCount = 0;
 let failedCount = 0;
@@ -873,9 +873,12 @@ runTest('Gross salary with a payroll loan deduction reduces only the net Cash/Ba
 
   assert.strictEqual(savedExpense.amount, 15000, 'Expense report must retain gross salary');
   assert.strictEqual(savedExpense.salary_loan_deduction, 2000, 'Salary expense must itemize the loan deduction');
-  assert.strictEqual(afterSalary.closingCash, initialCash - 5000, 'Payroll deduction must not create Cash inflow');
-  assert.strictEqual(afterSalary.closingBank, beforeSalary.closingBank - 13000, 'Bank should decrease only by net salary paid');
-  assert.strictEqual(afterSalary.totalPaidExpenses - beforeSalary.totalPaidExpenses, 13000, 'Cash outflow totals should use the net salary payout');
+  assert.strictEqual(afterSalary.closingCash, initialCash - 5000, 'Payroll deduction must not change the Cash balance');
+  assert.strictEqual(afterSalary.closingBank, beforeSalary.closingBank - 13000, 'Bank nets to gross salary less the recovered loan amount');
+  assert.strictEqual(afterSalary.totalPaidExpenses - beforeSalary.totalPaidExpenses, 15000, 'Expenses report the gross salary');
+  assert.strictEqual(Math.round(afterSalary.totalBankInflows - beforeSalary.totalBankInflows), 2000, 'Payroll recovery shows as a matching bank inflow');
+  assert.strictEqual(afterSalary.salaryRecoveryRows.length, 1, 'One payroll recovery row is derived for the UI');
+  assert.strictEqual(afterSalary.salaryRecoveryRows[0].channel, 'Bank');
   assert.strictEqual(savedLoan.principal_amount - savedLoan.repayments.reduce((sum, item) => sum + item.amount, 0), 3000, 'Loan balance should fall by the salary deduction');
   assert.strictEqual(payrollRepayment.method, 'salary_deduction');
   assert.strictEqual(payrollRepayment.inflow_id, undefined, 'Salary deduction must not create a Cash/Bank receipt');
@@ -895,9 +898,12 @@ runTest('Salary loan deductions also reduce Cash correctly when net salary is pa
   });
   const statement = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
   const afterSalary = computeDynamicStatementBalances(statement);
-  assert.strictEqual(afterSalary.closingCash, beforeSalary.closingCash - 7000, 'Cash should decrease by gross salary less deduction');
+  assert.strictEqual(afterSalary.closingCash, beforeSalary.closingCash - 7000, 'Cash nets to gross salary less the recovered loan amount');
   assert.strictEqual(afterSalary.closingBank, beforeSalary.closingBank, 'Bank should remain unchanged');
-  assert.strictEqual(afterSalary.totalCashReceived, beforeSalary.totalCashReceived, 'Payroll set-off must not increase Cash receipts');
+  assert.strictEqual(Math.round(afterSalary.totalCashReceived - beforeSalary.totalCashReceived), 1000, 'Payroll recovery appears in Cash receipts');
+  assert.strictEqual(afterSalary.totalPaidExpenses - beforeSalary.totalPaidExpenses, 8000, 'Expenses stay at gross salary');
+  assert.strictEqual(afterSalary.salaryRecoveryRows[0].amount, 1000);
+  assert.strictEqual(statement.inflows.length, 0, 'The recovery is derived, not stored as an inflow record');
   assert.strictEqual(data.staff_loans.find(item => item.id === loan.id).principal_amount - data.staff_loans.find(item => item.id === loan.id).repayments.reduce((sum, item) => sum + item.amount, 0), 1000);
 });
 
@@ -1183,6 +1189,293 @@ runTest('Entry dates default to today inside the open cycle and clamp to its edg
   const bounds = cycleDateBounds('February 2026');
   assert.strictEqual(bounds.first, '2026-02-01');
   assert.strictEqual(bounds.last, '2026-02-28', 'February must end on the 28th');
+});
+
+// 30. FIXED DEPOSITS
+runTest('Creating an FD moves money out of Bank without recording an expense', () => {
+  const before = storage.getApartmentData();
+  const octBefore = before.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const dynBefore = computeDynamicStatementBalances(octBefore);
+  const expenseCount = octBefore.expenses.length;
+
+  const data = storage.addFixedDeposit('October 2026', {
+    institution: 'ICICI Bank', fd_number: 'FD-001', principal_amount: 25000,
+    interest_rate: 7.1, start_date: '2026-10-05', maturity_date: '2027-10-05', payout_mode: 'Cumulative'
+  });
+  const oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const dyn = computeDynamicStatementBalances(oct);
+  const portfolio = computeFdPortfolio(data);
+
+  assert.strictEqual(data.fixed_deposits.length, 1, 'FD register must hold the deposit');
+  assert.strictEqual(oct.expenses.length, expenseCount, 'FD must not create an expense');
+  assert(Math.abs(dyn.closingBank - (dynBefore.closingBank - 25000)) < 0.01, 'Bank must fall by the principal');
+  assert.strictEqual(dyn.closingCash, dynBefore.closingCash, 'Cash must be untouched');
+  assert.strictEqual(dyn.totalBankInflows, dynBefore.totalBankInflows, 'FD deposit is not an inflow');
+  assert.strictEqual(dyn.totalPaidExpenses, dynBefore.totalPaidExpenses, 'FD deposit is not an expense');
+  assert.strictEqual(portfolio.fdHeld, 25000, 'Portfolio must show the principal held');
+  assert.strictEqual(data.cycle_audit.filter(e => e.action === 'fd.created').length, 1, 'Creation must be audited');
+});
+
+runTest('FD interest credits the bank and full redemption closes the deposit', () => {
+  let data = storage.addFixedDeposit('October 2026', {
+    institution: 'HDFC Bank', principal_amount: 10000, interest_rate: 7,
+    start_date: '2026-10-02', maturity_date: '2027-10-02'
+  });
+  const fd = data.fixed_deposits[0];
+  const bankAfterDeposit = computeDynamicStatementBalances(data.maintenance_statements.find(s => s.sheet_name === 'October 2026')).closingBank;
+
+  data = storage.recordFdInterest('October 2026', fd.id, 175, '2026-10-20', 'Quarterly credit');
+  let oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  let dyn = computeDynamicStatementBalances(oct);
+  assert.strictEqual(dyn.closingBank, bankAfterDeposit + 175, 'Interest must credit the bank');
+  assert.strictEqual(dyn.fdInterestCredited, 175);
+  assert.strictEqual(dyn.totalBankInflows, computeDynamicStatementBalances(oct).bankFlatCollections, 'Interest must not be counted as collections');
+  assert.strictEqual(computeFdPortfolio(data).interestEarned, 175);
+
+  data = storage.redeemFixedDeposit('October 2026', fd.id, 10000, '2026-10-25', 'maturity', 'Principal back');
+  oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  dyn = computeDynamicStatementBalances(oct);
+  assert.strictEqual(dyn.closingBank, bankAfterDeposit + 175 + 10000, 'Redemption must credit the bank');
+  assert.strictEqual(data.fixed_deposits[0].status, 'Closed', 'Fully redeemed FD must close');
+  assert.strictEqual(computeFdPortfolio(data).fdHeld, 0, 'Nothing remains held');
+});
+
+runTest('Partial FD redemption keeps the deposit active and over-redemption is rejected', () => {
+  let data = storage.addFixedDeposit('October 2026', {
+    institution: 'SBI', principal_amount: 20000, interest_rate: 6.8,
+    start_date: '2026-10-03', maturity_date: '2027-10-03'
+  });
+  const fd = data.fixed_deposits[0];
+  assert.throws(() => storage.redeemFixedDeposit('October 2026', fd.id, 20001, '2026-10-10'), /exceeds the amount held/i);
+  data = storage.redeemFixedDeposit('October 2026', fd.id, 5000, '2026-10-10', 'premature');
+  assert.strictEqual(data.fixed_deposits[0].status, 'Active');
+  assert.strictEqual(computeFdPortfolio(data).fdHeld, 15000);
+});
+
+runTest('FDs are rejected outside the open cycle, above the bank balance, and on closed deposits', () => {
+  assert.throws(() => storage.addFixedDeposit('November 2026', {
+    institution: 'ICICI', principal_amount: 1000, start_date: '2026-11-02', maturity_date: '2027-11-02'
+  }), /requires explicit cycle initialization|not open|closed/i);
+  assert.throws(() => storage.addFixedDeposit('October 2026', {
+    institution: 'ICICI', principal_amount: 99999999, start_date: '2026-10-02', maturity_date: '2027-10-02'
+  }), /exceeds the available bank balance/i);
+  assert.throws(() => storage.addFixedDeposit('October 2026', {
+    institution: 'ICICI', principal_amount: 1000, start_date: '2026-10-02', maturity_date: '2026-09-02'
+  }), /maturity date cannot be before/i);
+
+  let data = storage.addFixedDeposit('October 2026', {
+    institution: 'Axis', principal_amount: 1000, interest_rate: 7,
+    start_date: '2026-10-04', maturity_date: '2027-10-04'
+  });
+  const fd = data.fixed_deposits[0];
+  data = storage.redeemFixedDeposit('October 2026', fd.id, 1000, '2026-10-09');
+  assert.strictEqual(data.fixed_deposits[0].status, 'Closed');
+  assert.throws(() => storage.recordFdInterest('October 2026', fd.id, 50, '2026-10-10'), /active FD/i);
+});
+
+runTest('Closing a cycle reconciles the bank balance with FD movements and rolls it forward', () => {
+  const data = storage.addFixedDeposit('October 2026', {
+    institution: 'ICICI', principal_amount: 12000, interest_rate: 7,
+    start_date: '2026-10-06', maturity_date: '2027-10-06'
+  });
+  const oct = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const expected = computeDynamicStatementBalances(oct);
+  storage.saveWaterStatement(data.water_statements.find(s => s.sheet_name === 'October 2026'));
+
+  const closed = storage.closeCycle('October 2026', 'Closed with an FD recorded');
+  const nov = closed.maintenance_statements.find(s => s.sheet_name === 'November 2026');
+  assert.strictEqual(closed.cycles['October 2026'].closed_bank_balance, expected.closingBank, 'Cycle must close on the FD-adjusted bank balance');
+  assert.strictEqual(nov.bank_opening, expected.closingBank, 'Next month must open on the FD-adjusted bank balance');
+  assert.strictEqual(computeFdPortfolio(closed).fdHeld, 12000, 'FD must survive the rollover');
+});
+
+// 31. FD REPORTING AS OF A MONTH
+runTest('Active FDs are reported as of each month and survive until redemption', () => {
+  const fd = {
+    id: 'fd-1', institution: 'ICICI Bank', fd_number: 'FD-1', principal_amount: 10000, interest_rate: 7,
+    start_date: '2026-10-05', maturity_date: '2027-10-05', status: 'Closed', created_month_sheet: 'October 2026'
+  };
+  const laterFd = {
+    id: 'fd-2', institution: 'HDFC Bank', principal_amount: 5000, interest_rate: 6.5,
+    start_date: '2026-11-10', maturity_date: '2027-11-10', status: 'Active', created_month_sheet: 'November 2026'
+  };
+  const statements = [
+    { sheet_name: 'October 2026', fd_movements: [{ id: 'm1', fd_id: 'fd-1', type: 'deposit', amount: 10000, date: '2026-10-05' }] },
+    { sheet_name: 'November 2026', fd_movements: [
+      { id: 'm2', fd_id: 'fd-1', type: 'interest', amount: 100, date: '2026-11-05' },
+      { id: 'm3', fd_id: 'fd-2', type: 'deposit', amount: 5000, date: '2026-11-10' }
+    ] },
+    { sheet_name: 'December 2026', fd_movements: [{ id: 'm4', fd_id: 'fd-1', type: 'redemption', amount: 4000, date: '2026-12-05' }] },
+    { sheet_name: 'January 2027', fd_movements: [{ id: 'm5', fd_id: 'fd-1', type: 'redemption', amount: 6000, date: '2027-01-05' }] }
+  ];
+  const data = { maintenance_statements: statements, fixed_deposits: [fd, laterFd] };
+
+  const september = computeFdActiveAsOf(data, 'September 2026');
+  assert.strictEqual(september.entries.length, 0, 'Nothing is held before the FD exists');
+
+  const october = computeFdActiveAsOf(data, 'October 2026');
+  assert.strictEqual(october.entries.length, 1);
+  assert.strictEqual(october.entries[0].fd.id, 'fd-1');
+  assert.strictEqual(october.totalHeld, 10000);
+
+  const november = computeFdActiveAsOf(data, 'November 2026');
+  assert.strictEqual(november.entries.length, 2, 'Both FDs are live in November');
+  assert.strictEqual(november.totalHeld, 15000, 'Interest does not change held principal');
+
+  const december = computeFdActiveAsOf(data, 'December 2026');
+  const fdOne = december.entries.find(entry => entry.fd.id === 'fd-1');
+  assert.strictEqual(fdOne.held, 6000, 'Partial redemption reduces December holdings only');
+  assert.strictEqual(computeFdActiveAsOf(data, 'October 2026').entries[0].held, 10000, 'October stays at the original principal');
+
+  const january = computeFdActiveAsOf(data, 'January 2027');
+  assert.strictEqual(january.entries.some(entry => entry.fd.id === 'fd-1'), false, 'Fully redeemed FD drops out');
+  assert.strictEqual(january.totalHeld, 5000, 'Only the other FD remains');
+});
+
+runTest('Closing a cycle rejects FD movements dated outside that cycle', () => {
+  const seeded = storage.addFixedDeposit('October 2026', {
+    institution: 'ICICI', principal_amount: 1000, interest_rate: 7,
+    start_date: '2026-10-05', maturity_date: '2027-10-05'
+  });
+  const oct = seeded.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  oct.fd_movements[0].date = '2026-11-05';
+  store.set('rockcliff_apartment_data_v10', JSON.stringify(seeded));
+  const water = seeded.water_statements.find(s => s.sheet_name === 'October 2026');
+  storage.saveWaterStatement(water);
+  assert.throws(() => storage.closeCycle('October 2026', 'Should fail on FD dating'), /does not belong to/i);
+});
+
+runTest('FD rows split into bank outflows and inflows without polluting collections or expenses', () => {
+  const statement = {
+    sheet_name: 'December 2026',
+    fd_movements: [
+      { id: 'm1', fd_id: 'fd-1', type: 'deposit', amount: 50000, date: '2026-12-10' },
+      { id: 'm2', fd_id: 'fd-1', type: 'interest', amount: 10, date: '2026-12-12' },
+      { id: 'm3', fd_id: 'fd-2', type: 'redemption', amount: 2000, date: '2026-12-15' },
+      { id: 'm4', fd_id: 'fd-2', type: 'premature', amount: 500, date: '2026-12-16' }
+    ]
+  };
+  const register = [
+    { id: 'fd-1', institution: 'ICICI Bank', fd_number: 'FD 1234', principal_amount: 50000, interest_rate: 6.6, start_date: '2026-12-10', maturity_date: '2027-12-10', status: 'Active' },
+    { id: 'fd-2', institution: 'Axis Bank', principal_amount: 2500, interest_rate: 7, start_date: '2026-11-01', maturity_date: '2027-11-01', status: 'Active' }
+  ];
+
+  const rows = fdRowsForStatement(statement, register);
+  assert.strictEqual(rows.outflows.length, 1, 'Only the deposit is an outflow');
+  assert.strictEqual(rows.outflows[0].amount, 50000);
+  assert(rows.outflows[0].label.includes('ICICI Bank'), 'Outflow label names the institution');
+  assert.strictEqual(rows.inflows.length, 3, 'Interest plus both redemption kinds are inflows');
+  assert.strictEqual(rows.inflows.filter(row => row.kind === 'interest').length, 1);
+  assert.strictEqual(rows.inflows.filter(row => row.kind === 'redemption').length, 2);
+  assert.strictEqual(fdRowsForStatement({ sheet_name: 'November 2026' }, register).inflows.length, 0, 'No movements means no rows');
+});
+
+runTest('FD movements stay out of the operating expense and collection totals', () => {
+  const statement = {
+    sheet_name: 'December 2026',
+    cash_opening: 1000,
+    bank_opening: 100000,
+    flats: [],
+    expenses: [{ id: 'e1', description: 'Security', category: 'Security', amount: 1000, type: 'Bank', status: 'Paid' }],
+    inflows: [{ id: 'i1', description: 'Donation', category: 'Donation', amount: 500, type: 'Bank', date: '2026-12-05' }],
+    transfers: [],
+    fd_movements: [
+      { id: 'm1', fd_id: 'fd-1', type: 'deposit', amount: 50000, date: '2026-12-10' },
+      { id: 'm2', fd_id: 'fd-1', type: 'interest', amount: 10, date: '2026-12-12' }
+    ]
+  };
+  const dynamic = computeDynamicStatementBalances(statement);
+  const rows = fdRowsForStatement(statement, []);
+
+  assert.strictEqual(dynamic.totalPaidExpenses, 1000, 'FD deposit is not an operating expense');
+  assert.strictEqual(dynamic.totalBankInflows, 500, 'FD interest is not a maintenance collection or inflow');
+  assert.strictEqual(dynamic.fdDeposits, 50000);
+  assert.strictEqual(dynamic.fdCredits, 10);
+  assert.strictEqual(dynamic.closingBank, 100000 + 500 - 1000 - 50000 + 10, 'Bank math still applies the FD movement');
+  assert.strictEqual(rows.inflows[0].institution, 'Fixed Deposit', 'Missing register entries fall back to a neutral label');
+});
+
+runTest('Close reconciliation matches the statement when a bill is unpaid and salary carries a deduction', () => {
+  let data = storage.getApartmentData();
+  storage.addExpense('October 2026', {
+    description: 'Electricity (unpaid)', amount: 17189, category: 'Electricity / Power',
+    type: 'Cash', status: 'Billed', date: '2026-10-01'
+  });
+  data = storage.addStaffLoan({
+    borrower_name: 'Close Test Staff', designation: 'Staff', principal_amount: 8500,
+    disbursed_channel: 'Bank', disbursed_date: '2026-10-02', disbursed_month_sheet: 'October 2026', notes: ''
+  });
+  data = storage.addExpense('October 2026', {
+    description: 'Salary - Close Test Staff', amount: 8500, category: 'Staff Salary', type: 'Cash',
+    status: 'Paid', date: '2026-10-25', salary_loan_deduction: 8500, salary_loan_borrower: 'Close Test Staff'
+  });
+  const october = data.maintenance_statements.find(s => s.sheet_name === 'October 2026');
+  const expected = computeDynamicStatementBalances(october);
+  storage.saveWaterStatement(data.water_statements.find(s => s.sheet_name === 'October 2026'));
+  const closed = storage.closeCycle('October 2026', 'Seed bank mirror variance — cash reconciles exactly');
+  const cycle = closed.cycles['October 2026'];
+  assert(Math.abs(cycle.closed_cash_balance - expected.closingCash) < 0.01, 'Close must store the statement cash figure');
+  assert(Math.abs(cycle.closed_bank_balance - expected.closingBank) < 0.01, 'Close must store the statement bank figure');
+
+  const november = closed.maintenance_statements.find(s => s.sheet_name === 'November 2026');
+  const carried = (november.expenses || []).filter(expense => expense.carried_from === 'October 2026');
+  assert.strictEqual(carried.length, 1, 'The unpaid bill must be carried into the next cycle');
+  assert.strictEqual(carried[0].status, 'Billed', 'A carried bill stays unpaid');
+  assert.strictEqual(carried[0].amount, 17189);
+  assert(Math.abs(november.cash_opening - expected.closingCash) < 0.01, 'Carrying a bill must not move cash');
+  assert.strictEqual(computeDynamicStatementBalances(november).paidCashExpenses, 0, 'A carried bill is not deducted from the new cycle');
+
+  const rolledAgain = storage.openNextCycle('October 2026');
+  const novemberAgain = rolledAgain.maintenance_statements.find(s => s.sheet_name === 'November 2026');
+  assert.strictEqual((novemberAgain.expenses || []).filter(expense => expense.carried_from === 'October 2026').length, 1, 'Carry-forward is idempotent');
+});
+
+runTest('waterCostInputs ignores carried bills but counts the current month\u2019s own bill', () => {
+  const expenses = [
+    { description: 'Electricity November', amount: 20000, category: 'Electricity / Power', status: 'Billed' },
+    { description: 'Electricity (unpaid)', amount: 17189, category: 'Electricity / Power', status: 'Billed', carried_from: 'October 2026', carried_origin_id: 'exp-1' },
+    { description: 'Water Tanker', amount: 45000, category: 'Water Tankers', status: 'Paid' },
+    { description: 'Tanker carried', amount: 5000, category: 'Water Tankers', status: 'Billed', carried_origin_id: 'exp-2' }
+  ];
+  const totals = waterCostInputs(expenses);
+  assert.strictEqual(totals.electricityTotal, 20000, 'Carried electricity must be excluded');
+  assert.strictEqual(totals.tankerTotal, 45000, 'Carried tanker must be excluded');
+  assert.strictEqual(isCarriedExpense(expenses[1]), true);
+  assert.strictEqual(isCarriedExpense(expenses[0]), false);
+});
+
+runTest('A carried unpaid bill never enters the next cycle\u2019s water costing', () => {
+  const seedWater = storage.getApartmentData().water_statements.find(s => s.sheet_name === 'October 2026');
+  const octoberBillBefore = seedWater.electricity_bill;
+  storage.addExpense('October 2026', {
+    description: 'Electricity (unpaid)', amount: 17189, category: 'Electricity / Power',
+    type: 'Bank', status: 'Billed', date: '2026-10-01'
+  });
+  let data = storage.getApartmentData();
+  const octoberWater = data.water_statements.find(s => s.sheet_name === 'October 2026');
+  assert.strictEqual(octoberWater.electricity_bill, octoberBillBefore + 17189, 'The accruing month still bills its own unpaid electricity');
+
+  storage.saveWaterStatement(octoberWater);
+  const closed = storage.closeCycle('October 2026', 'Seed bank mirror variance — cash reconciles exactly');
+  const novemberWater = closed.water_statements.find(s => s.sheet_name === 'November 2026');
+  assert.strictEqual(novemberWater.electricity_bill, 0, 'The carried bill must not be charged again in November');
+
+  const withNewBill = storage.addExpense('November 2026', {
+    description: 'Electricity November', amount: 20000, category: 'Electricity / Power',
+    type: 'Bank', status: 'Billed', date: '2026-11-05'
+  });
+  let water = withNewBill.water_statements.find(s => s.sheet_name === 'November 2026');
+  assert.strictEqual(water.electricity_bill, 20000, 'Only the new month\u2019s bill counts');
+
+  const november = withNewBill.maintenance_statements.find(s => s.sheet_name === 'November 2026');
+  const carried = november.expenses.find(expense => expense.carried_from === 'October 2026');
+  assert(carried, 'The carried bill is present so it can be settled');
+
+  const paid = storage.updateExpense('November 2026', carried.id, {
+    ...carried, status: 'Paid', paid_date: '2026-11-10', date: '2026-11-10'
+  });
+  water = paid.water_statements.find(s => s.sheet_name === 'November 2026');
+  assert.strictEqual(water.electricity_bill, 20000, 'Paying a carried bill must not re-enter water costing');
 });
 
 console.log(`\n--- Test Results: ${passedCount} passed, ${failedCount} failed ---\n`);
